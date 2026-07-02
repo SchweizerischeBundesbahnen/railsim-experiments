@@ -3,7 +3,10 @@ package org.matsim.project.sampling.strategy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.matsim.project.sampling.InfeasibleScheduleException;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
 
@@ -19,6 +22,14 @@ class WeightedFreeSlotDepartureSamplingTest {
         strategy = new WeightedFreeSlotDepartureSampling();
     }
 
+    private double minCyclicGap(List<Double> departures, int period) {
+        double minGap = period - departures.getLast() + departures.getFirst();
+        for (int i = 0; i < departures.size() - 1; i++) {
+            minGap = Math.min(minGap, departures.get(i + 1) - departures.get(i));
+        }
+        return minGap;
+    }
+
     @Nested
     class InvalidParametersTests {
 
@@ -28,6 +39,12 @@ class WeightedFreeSlotDepartureSamplingTest {
             assertThrows(IllegalArgumentException.class, () -> strategy.sampleDepartures(1, 0, 7200, new Random()));
             assertThrows(IllegalArgumentException.class, () -> strategy.sampleDepartures(1, 3600, 0, new Random()));
             assertThrows(IllegalArgumentException.class, () -> strategy.sampleDepartures(-1, 3600, 7200, new Random()));
+        }
+
+        @Test
+        void testNegativeOccupationThrows() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> strategy.sampleDepartures(1, 3600, 7200, new Random(), -1.0, new PeriodOccupancy(3600)));
         }
     }
 
@@ -81,41 +98,87 @@ class WeightedFreeSlotDepartureSamplingTest {
                         "The relative offsets in each full period must be identical.");
             }
         }
+    }
+
+    @Nested
+    class OccupationAwareTests {
 
         @Test
-        void testSpreadsDeparturesMoreEvenlyThanUniformSampling() {
+        void testMinimumSpacingRespectsOccupationUnlikeUniformSampling() {
             int n = 5;
             int period = 3600;
-            int trials = 200;
+            int occupation = 400;
+            int trials = 100;
 
-            // Over many seeded trials, the smallest cyclic gap between consecutive departures
-            // within one period must be larger on average than under uniform random placement —
-            // this is the whole point of preferring larger free slots.
+            // Every weighted free-slot draw must keep at least the occupation time between consecutive
+            // departures (cyclically, -1 s rounding tolerance). Uniform random placement has no such
+            // guarantee and violates it in most draws — that is the behavioral difference.
             RandomDepartureSampling uniformBaseline = new RandomDepartureSampling();
-            double weightedMeanMinGap = 0;
-            double uniformMeanMinGap = 0;
+            int uniformViolations = 0;
             for (int seed = 0; seed < trials; seed++) {
-                weightedMeanMinGap += minCyclicGap(strategy.sampleDepartures(n, period, period, new Random(seed)),
-                        period);
-                uniformMeanMinGap += minCyclicGap(uniformBaseline.sampleDepartures(n, period, period, new Random(seed)),
-                        period);
-            }
-            weightedMeanMinGap /= trials;
-            uniformMeanMinGap /= trials;
+                List<Double> departures = strategy.sampleDepartures(n, period, period, new Random(seed), occupation,
+                        new PeriodOccupancy(period));
+                assertEquals(n, departures.size());
+                assertTrue(minCyclicGap(departures, period) >= occupation - 1,
+                        "Consecutive departures must be at least the occupation time apart (seed " + seed + ").");
 
-            assertTrue(weightedMeanMinGap > 1.15 * uniformMeanMinGap,
-                    String.format(
-                            "Weighted free-slot placement should leave clearly larger minimum gaps than uniform "
-                                    + "sampling, but got %.1f s (weighted) vs %.1f s (uniform).",
-                            weightedMeanMinGap, uniformMeanMinGap));
+                if (minCyclicGap(uniformBaseline.sampleDepartures(n, period, period, new Random(seed)),
+                        period) < occupation - 1) {
+                    uniformViolations++;
+                }
+            }
+            assertTrue(uniformViolations > trials / 2,
+                    "Uniform sampling should violate the minimum spacing in most draws, but violated only "
+                            + uniformViolations + "/" + trials + ".");
         }
 
-        private double minCyclicGap(List<Double> departures, int period) {
-            double minGap = period - departures.getLast() + departures.getFirst();
-            for (int i = 0; i < departures.size() - 1; i++) {
-                minGap = Math.min(minGap, departures.get(i + 1) - departures.get(i));
+        @Test
+        void testSharedOccupancyBlocksAcrossProducts() {
+            int period = 3600;
+            PeriodOccupancy sharedOccupancy = new PeriodOccupancy(period);
+            Random random = new Random(SEED);
+
+            // two products with different occupations placed into the same period
+            List<Double> productA = strategy.sampleDepartures(3, period, period, random, 500, sharedOccupancy);
+            List<Double> productB = strategy.sampleDepartures(3, period, period, random, 300, sharedOccupancy);
+
+            record TimedDeparture(double time, int occupation) {
             }
-            return minGap;
+            List<TimedDeparture> all = new ArrayList<>();
+            productA.forEach(d -> all.add(new TimedDeparture(d, 500)));
+            productB.forEach(d -> all.add(new TimedDeparture(d, 300)));
+            all.sort(Comparator.comparingDouble(TimedDeparture::time));
+
+            assertEquals(6, all.size());
+
+            // each departure must keep its own occupation clear until the next one (cyclically)
+            for (int i = 0; i < all.size(); i++) {
+                TimedDeparture current = all.get(i);
+                double next = (i < all.size() - 1) ? all.get(i + 1).time() : all.get(0).time() + period;
+                assertTrue(next - current.time() >= current.occupation() - 1,
+                        String.format("Departure at %.0f (occ %d) is followed too closely at %.0f.", current.time(),
+                                current.occupation(), next));
+            }
+        }
+
+        @Test
+        void testThrowsWhenPeriodCannotFitAllDepartures() {
+            // 10 x 400 s = 4000 s of occupation cannot fit into a 3600 s period
+            assertThrows(InfeasibleScheduleException.class,
+                    () -> strategy.sampleDepartures(10, 3600, 3600, new Random(SEED), 400,
+                            new PeriodOccupancy(3600)));
+        }
+
+        @Test
+        void testExactFitPlacesDeparturesBackToBack() {
+            int period = 3600;
+            // two departures occupying 1800 s each fill the period exactly: the second one has zero
+            // slack and must land exactly opposite the first
+            List<Double> departures = strategy.sampleDepartures(2, period, period, new Random(SEED), 1800,
+                    new PeriodOccupancy(period));
+
+            assertEquals(2, departures.size());
+            assertEquals(1800, minCyclicGap(departures, period));
         }
     }
 

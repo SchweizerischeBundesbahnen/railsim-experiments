@@ -13,6 +13,7 @@ import org.matsim.core.controler.ControllerUtils;
 import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.project.ProjectConfig;
 import org.matsim.project.ProjectPaths;
+import org.matsim.project.sampling.InfeasibleScheduleException;
 import org.matsim.project.sampling.StatefulScheduleSampler;
 import org.matsim.project.scenario.BuildingBlock;
 import org.matsim.project.scenario.plan.OperatingMode;
@@ -30,6 +31,8 @@ import java.nio.file.Path;
 @Getter
 @RequiredArgsConstructor
 public class RailsimSimulationJob implements Runnable {
+
+    private static final int MAX_SAMPLE_ATTEMPTS = 100;
 
     private final ProjectConfig projectConfig;
     private final ProjectPaths projectPaths;
@@ -125,11 +128,11 @@ public class RailsimSimulationJob implements Runnable {
         Files.createDirectories(runOutputFolderPath);
         Files.createDirectories(analysisOutputFolderPath);
 
-        // sample schedule
-        StatefulScheduleSampler.Sample sample = new StatefulScheduleSampler(seed, templateScenario, operatingMode,
+        // sample schedule, retrying infeasible draws with fresh randomness from the same seeded stream
+        StatefulScheduleSampler sampler = new StatefulScheduleSampler(seed, templateScenario, operatingMode,
                 operationalPlan.getTrainVolumes().getPeriod(), trainVolume, projectConfig.getSimulationTime(),
-                operationalPlan.getTrainVolumes().isBidirectional()).sample(
-                projectConfig.getDepartureSamplingStrategy());
+                operationalPlan.getTrainVolumes().isBidirectional());
+        StatefulScheduleSampler.Sample sample = sampleFeasible(sampler);
 
         // write sampled schedule
         Path scheduleFile = sampleSchedulePath.resolve("schedule.xml.gz");
@@ -147,5 +150,19 @@ public class RailsimSimulationJob implements Runnable {
 
         RailsimConfigHelper.configure(jobConfig);
         ConfigUtils.writeConfig(jobConfig, configFilePath.toString());
+    }
+
+    private StatefulScheduleSampler.Sample sampleFeasible(StatefulScheduleSampler sampler) {
+        for (int attempt = 1; attempt <= MAX_SAMPLE_ATTEMPTS; attempt++) {
+            try {
+                return sampler.sample(projectConfig.getDepartureSamplingStrategy());
+            } catch (InfeasibleScheduleException e) {
+                log.warn("Infeasible schedule sample for run {} (attempt {}/{}): {}", runId, attempt,
+                        MAX_SAMPLE_ATTEMPTS, e.getMessage());
+            }
+        }
+        throw new InfeasibleScheduleException(String.format(
+                "No feasible schedule found for run %s after %d attempts — the period is likely too full for the requested train volume.",
+                runId, MAX_SAMPLE_ATTEMPTS));
     }
 }

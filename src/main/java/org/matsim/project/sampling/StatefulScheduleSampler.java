@@ -5,6 +5,7 @@ import lombok.extern.log4j.Log4j2;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
+import org.matsim.project.sampling.strategy.PeriodOccupancy;
 import org.matsim.project.scenario.plan.OperatingMode;
 import org.matsim.project.scenario.plan.Product;
 import org.matsim.pt.transitSchedule.api.*;
@@ -46,6 +47,10 @@ public class StatefulScheduleSampler {
     public Sample sample(DepartureSamplingStrategy samplingStrategy) {
         final TransitSchedule templateSchedule = this.scenario.getTransitSchedule();
 
+        // occupation-aware strategies share these trackers so products block each other per direction
+        PeriodOccupancy forwardOccupancy = new PeriodOccupancy(this.samplingPeriod);
+        PeriodOccupancy reverseOccupancy = new PeriodOccupancy(this.samplingPeriod);
+
         // no need to deep copy, since no changes are made on stop facilities
         TransitSchedule newSchedule = scenario.getTransitSchedule().getFactory().createTransitSchedule();
         templateSchedule.getFacilities().values().forEach(newSchedule::addStopFacility);
@@ -74,7 +79,8 @@ public class StatefulScheduleSampler {
                 }
 
                 Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
-                addTransitRoute(newSchedule, newVehicles, forwardMatch, samplingStrategy, volume.amount());
+                addTransitRoute(newSchedule, newVehicles, forwardMatch, samplingStrategy, volume.amount(), "",
+                        volume.product().getMinHeadway(), forwardOccupancy);
             }
 
             // bidirectional case: sample both forward and reverse routes with amount each
@@ -88,16 +94,17 @@ public class StatefulScheduleSampler {
                 // one-way route (special case): sample forward with double amount
                 if (fwdId.equals(revId)) {
                     Match match = findMatchingRoute(volume.product(), fwdId);
-                    addTransitRoute(newSchedule, newVehicles, match, samplingStrategy, volume.amount() * 2, "one-way");
+                    addTransitRoute(newSchedule, newVehicles, match, samplingStrategy, volume.amount() * 2, "one-way",
+                            volume.product().getMinHeadway(), forwardOccupancy);
 
                 } else {  // bidirectional route (standard): sample both directions
                     Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
                     addTransitRoute(newSchedule, newVehicles, forwardMatch, samplingStrategy, volume.amount(),
-                            "forward");
+                            "forward", volume.product().getMinHeadway(), forwardOccupancy);
 
                     Match reverseMatch = findMatchingRoute(volume.product(), revId);
                     addTransitRoute(newSchedule, newVehicles, reverseMatch, samplingStrategy, volume.amount(),
-                            "reverse");
+                            "reverse", volume.product().getMinHeadway(), reverseOccupancy);
                 }
             }
         }
@@ -106,12 +113,8 @@ public class StatefulScheduleSampler {
     }
 
     private void addTransitRoute(TransitSchedule schedule, Vehicles vehicles, Match match,
-                                 DepartureSamplingStrategy samplingStrategy, int amount) {
-        addTransitRoute(schedule, vehicles, match, samplingStrategy, amount, "");
-    }
-
-    private void addTransitRoute(TransitSchedule schedule, Vehicles vehicles, Match match,
-                                 DepartureSamplingStrategy samplingStrategy, int amount, String directionSuffix) {
+                                 DepartureSamplingStrategy samplingStrategy, int amount, String directionSuffix,
+                                 int occupation, PeriodOccupancy periodOccupancy) {
 
         TransitScheduleFactory sf = schedule.getFactory();
         VehiclesFactory vf = vehicles.getFactory();
@@ -137,7 +140,8 @@ public class StatefulScheduleSampler {
 
         // sample departure times
         List<Double> departureTimes =
-                samplingStrategy.sampleDepartures(amount, this.samplingPeriod, this.simulationTime, random);
+                samplingStrategy.sampleDepartures(amount, this.samplingPeriod, this.simulationTime, random, occupation,
+                        periodOccupancy);
 
         for (int i = 0; i < departureTimes.size(); i++) {
             double time = departureTimes.get(i);

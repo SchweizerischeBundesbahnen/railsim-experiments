@@ -1,5 +1,7 @@
 package org.matsim.project.sampling.strategy;
 
+import org.matsim.project.sampling.InfeasibleScheduleException;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -8,18 +10,23 @@ import java.util.stream.IntStream;
 /**
  * A sampling strategy that generates a repeating pattern of departure times using weighted free-slot placement.
  * <p>
- * Departures are placed one at a time within the initial period. For each new departure, the free gaps
- * between already-placed departures are computed cyclically: since the same offset pattern repeats every
- * period, the stretch after the last placed departure wraps around the period boundary and joins the
- * stretch before the first one, forming a single wrap-around gap. Each gap is then weighted by the square
- * of its length, a gap is chosen with probability proportional to that weight, and the departure time is
- * sampled uniformly within the chosen gap.
+ * Each departure occupies the track for a fixed duration (typically the product's minimum headway).
+ * Departures are placed one at a time within the initial period: the free slots between already-placed
+ * occupations are computed cyclically (the stretch after the last occupation wraps across the period
+ * boundary and joins the stretch before the first one, since the sampled pattern repeats every period),
+ * a slot is chosen with probability proportional to its slack (slot length minus the new occupation),
+ * and the departure time is sampled uniformly within the feasible range of the chosen slot. When only
+ * exact fits remain (zero total slack), one of them is chosen at random.
  * <p>
  * Unlike {@link RandomDepartureSampling}, which draws each departure uniformly over the whole period and
- * therefore allows random clustering, this strategy prefers larger gaps disproportionately and thus spreads
- * departures more evenly across the period. The super-linear (squared) gap weighting is essential: weighting
- * gaps linearly by their length and sampling uniformly within them would be mathematically identical to
- * uniform sampling over the whole period.
+ * therefore allows arbitrary clustering, this strategy guarantees the occupation time between consecutive
+ * departures and prefers slots with more slack, spreading departures more evenly across the period. With
+ * zero occupation the slack weighting degenerates to uniform sampling over the period.
+ * <p>
+ * A shared {@link PeriodOccupancy} allows several calls (e.g. one per product with its own occupation) to
+ * block each other. If the remaining free slots cannot fit all requested departures, an
+ * {@link InfeasibleScheduleException} is thrown — the caller may retry with fresh randomness, since a
+ * failure can be caused by unlucky fragmentation rather than a fundamentally overfull period.
  * <p>
  * The resulting pattern of offsets is generated once and repeated for all subsequent periods throughout
  * the simulation's duration. All final departure times are rounded to the nearest whole second.
@@ -28,17 +35,26 @@ public class WeightedFreeSlotDepartureSampling implements DepartureSamplingStrat
 
     @Override
     public List<Double> sampleDepartures(int n, int period, int time, Random random) {
+        return sampleDepartures(n, period, time, random, 0.0, new PeriodOccupancy(period));
+    }
+
+    @Override
+    public List<Double> sampleDepartures(int n, int period, int time, Random random, double occupation,
+                                         PeriodOccupancy periodOccupancy) {
         if (n <= 0 || time <= 0 || period <= 0) {
             throw new IllegalArgumentException(
                     String.format("Invalid sampling parameters: n=%d, period=%d, time=%d — all must be positive.", n,
                             period, time));
+        }
+        if (occupation < 0) {
+            throw new IllegalArgumentException("Occupation must not be negative, got: " + occupation);
         }
 
         // determine number of periods to cover the entire simulation time
         int periodsToGenerate = (time + period - 1) / period;
 
         // place n departure offsets ONCE within [0, period) using weighted free-slot placement
-        List<Double> departureOffsets = placeOffsets(n, period, random);
+        List<Double> departureOffsets = placeOffsets(n, period, occupation, periodOccupancy, random);
 
         // repeat the pattern for all needed periods, cutoff at simulation time
         return IntStream.range(0, periodsToGenerate)
@@ -49,45 +65,42 @@ public class WeightedFreeSlotDepartureSampling implements DepartureSamplingStrat
                 .toList();
     }
 
-    private List<Double> placeOffsets(int n, int period, Random random) {
-        List<Double> placed = new ArrayList<>(n);
+    private List<Double> placeOffsets(int n, int period, double occupation, PeriodOccupancy periodOccupancy,
+                                      Random random) {
+        List<Double> offsets = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
-            if (placed.isEmpty()) {
-                // no departures yet: the whole period is one free gap
-                placed.add(random.nextDouble() * period);
-                continue;
+            List<PeriodOccupancy.FreeSlot> slots = periodOccupancy.freeSlots(occupation);
+            if (slots.isEmpty()) {
+                throw new InfeasibleScheduleException(String.format(
+                        "No free slot for departure %d of %d with occupation %.0f s in period of %d s.", i + 1, n,
+                        occupation, period));
             }
 
-            placed.sort(Double::compareTo);
+            double totalSlack = slots.stream().mapToDouble(PeriodOccupancy.FreeSlot::slack).sum();
 
-            // cyclic gaps: one gap after each placed departure, the last one wrapping around the period boundary
-            double[] gapStarts = new double[placed.size()];
-            double[] gapLengths = new double[placed.size()];
-            double totalWeight = 0.0;
-            for (int k = 0; k < placed.size(); k++) {
-                double gapStart = placed.get(k);
-                double gapEnd = (k < placed.size() - 1) ? placed.get(k + 1) : placed.get(0) + period;
-                gapStarts[k] = gapStart;
-                gapLengths[k] = gapEnd - gapStart;
-                totalWeight += gapLengths[k] * gapLengths[k];
-            }
-
-            // choose a gap with probability proportional to its squared length
-            double r = random.nextDouble() * totalWeight;
-            int chosen = gapLengths.length - 1;
-            for (int k = 0; k < gapLengths.length; k++) {
-                r -= gapLengths[k] * gapLengths[k];
-                if (r < 0) {
-                    chosen = k;
-                    break;
+            double offset;
+            if (totalSlack <= 0) {
+                // only exact fits remain: pick one of them at random
+                offset = slots.get(random.nextInt(slots.size())).start();
+            } else {
+                // choose a slot with probability proportional to its slack, then sample uniformly within it
+                double r = random.nextDouble() * totalSlack;
+                PeriodOccupancy.FreeSlot chosen = slots.getLast();
+                for (PeriodOccupancy.FreeSlot slot : slots) {
+                    r -= slot.slack();
+                    if (r < 0) {
+                        chosen = slot;
+                        break;
+                    }
                 }
+                offset = chosen.start() + random.nextDouble() * chosen.slack();
             }
 
-            // sample uniformly within the chosen gap, wrapping back into [0, period)
-            double offset = gapStarts[chosen] + random.nextDouble() * gapLengths[chosen];
-            placed.add(offset % period);
+            offset = offset % period;
+            offsets.add(offset);
+            periodOccupancy.add(offset, occupation);
         }
-        placed.sort(Double::compareTo);
-        return placed;
+        offsets.sort(Double::compareTo);
+        return offsets;
     }
 }

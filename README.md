@@ -93,7 +93,9 @@ graph LR
 1. **Train Run Calculation**: Minimum, unconstrained travel times are calculated for each route in the base schedule of
    the Building Block using the MATSim `railsim` engine.
 2. **Schedule Sampling**: Departure times are generated based on the train volumes from the Operational Plan. This step
-   creates *n* schedule samples following a sampling strategy (RANDOM or HEADWAY).
+   creates *n* schedule samples following a sampling strategy (RANDOM, HEADWAY or WEIGHTED_FREE_SLOT).
+   WEIGHTED_FREE_SLOT places departures into the free slots left between already-placed departures, blocking
+   each product's minimum headway as occupied time; infeasible draws (period too full) are rejected and resampled.
 3. **Railsim Simulation**: Each schedule sample is run through the MATSim `railsim` engine on the constrained network of
    the Building Block where rerouting is enabled.
 4. **Analysis**: Delays (departure and arrival), headways (time between trains), and building block utilization are
