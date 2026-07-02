@@ -22,22 +22,28 @@ public interface DepartureSamplingStrategy {
     List<Double> sampleDepartures(int n, int period, int time, Random random);
 
     /**
-     * Generates a list of departure times while respecting time already occupied by previously placed
-     * departures within the period.
+     * Generates departure times for a batch of routes sharing the same period.
      * <p>
-     * Occupation-aware strategies override this method and must register every placed departure in
-     * {@code periodOccupancy}, so that subsequent calls sharing the same tracker cannot sample on top
-     * of it. The default implementation ignores the occupation information and falls back to
+     * Occupation-aware strategies override this method to place the individual trains of all requests
+     * in a globally shuffled order, registering each placement in the request's {@link PeriodOccupancy}
+     * so no train can be placed on top of already-occupied time. The default implementation ignores the
+     * occupation information and samples each request independently via
      * {@link #sampleDepartures(int, int, int, Random)}.
      *
-     * @param occupation      The time in seconds each sampled departure occupies on the track,
-     *                        typically the product's minimum headway.
-     * @param periodOccupancy Shared tracker of occupied time within the period.
+     * @param requests One sampling request per route.
+     * @return One departure-time list per request, aligned by index with {@code requests}.
      * @throws org.matsim.project.sampling.InfeasibleScheduleException if the period is too full to
-     *                        place all {@code n} departures (occupation-aware strategies only).
+     *         place all requested departures (occupation-aware strategies only).
      */
-    default List<Double> sampleDepartures(int n, int period, int time, Random random, double occupation,
-                                          PeriodOccupancy periodOccupancy) {
-        return sampleDepartures(n, period, time, random);
+    default List<List<Double>> sampleDepartureBatch(List<SamplingRequest> requests, int period, int time,
+                                                    Random random) {
+        return requests.stream().map(request -> sampleDepartures(request.n(), period, time, random)).toList();
+    }
+
+    /**
+     * A request to sample {@code n} departures for one route, each occupying {@code occupation} seconds
+     * (typically the product's minimum headway) registered in the shared {@code periodOccupancy}.
+     */
+    record SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy) {
     }
 }

@@ -142,16 +142,45 @@ class WeightedFreeSlotDepartureSamplingTest {
             List<Double> productA = strategy.sampleDepartures(3, period, period, random, 500, sharedOccupancy);
             List<Double> productB = strategy.sampleDepartures(3, period, period, random, 300, sharedOccupancy);
 
+            assertEquals(3, productA.size());
+            assertEquals(3, productB.size());
+            assertOccupationsRespected(productA, 500, productB, 300, period);
+        }
+
+        @Test
+        void testBatchPlacesAllProductsWithSharedOccupancy() {
+            int period = 3600;
+            PeriodOccupancy sharedOccupancy = new PeriodOccupancy(period);
+            List<DepartureSamplingStrategy.SamplingRequest> requests = List.of(
+                    new DepartureSamplingStrategy.SamplingRequest(3, 500, sharedOccupancy),
+                    new DepartureSamplingStrategy.SamplingRequest(3, 300, sharedOccupancy));
+
+            List<List<Double>> results = strategy.sampleDepartureBatch(requests, period, period, new Random(SEED));
+
+            assertEquals(2, results.size());
+            assertEquals(3, results.get(0).size());
+            assertEquals(3, results.get(1).size());
+            assertOccupationsRespected(results.get(0), 500, results.get(1), 300, period);
+
+            // same seed must reproduce the exact same batch (fresh tracker, fresh Random)
+            PeriodOccupancy freshOccupancy = new PeriodOccupancy(period);
+            List<List<Double>> reproduced = strategy.sampleDepartureBatch(
+                    List.of(new DepartureSamplingStrategy.SamplingRequest(3, 500, freshOccupancy),
+                            new DepartureSamplingStrategy.SamplingRequest(3, 300, freshOccupancy)),
+                    period, period, new Random(SEED));
+            assertEquals(results, reproduced);
+        }
+
+        // each departure must keep its own occupation clear until the next one (cyclically)
+        private void assertOccupationsRespected(List<Double> productA, int occupationA, List<Double> productB,
+                                                int occupationB, int period) {
             record TimedDeparture(double time, int occupation) {
             }
             List<TimedDeparture> all = new ArrayList<>();
-            productA.forEach(d -> all.add(new TimedDeparture(d, 500)));
-            productB.forEach(d -> all.add(new TimedDeparture(d, 300)));
+            productA.forEach(d -> all.add(new TimedDeparture(d, occupationA)));
+            productB.forEach(d -> all.add(new TimedDeparture(d, occupationB)));
             all.sort(Comparator.comparingDouble(TimedDeparture::time));
 
-            assertEquals(6, all.size());
-
-            // each departure must keep its own occupation clear until the next one (cyclically)
             for (int i = 0; i < all.size(); i++) {
                 TimedDeparture current = all.get(i);
                 double next = (i < all.size() - 1) ? all.get(i + 1).time() : all.get(0).time() + period;

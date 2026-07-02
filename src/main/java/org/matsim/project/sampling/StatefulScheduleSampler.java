@@ -64,11 +64,13 @@ public class StatefulScheduleSampler {
         List<TrainVolumeDiscretizer.TrainVolume> distributedVolumes =
                 distributor.discretize(this.trainsPerPeriod, this.operatingMode);
 
-        // convert volumes into transit routes
+        // convert volumes into planned routes
+        List<PlannedRoute> plannedRoutes = new ArrayList<>();
         for (TrainVolumeDiscretizer.TrainVolume volume : distributedVolumes) {
             String fwdId = volume.routeMapping().getForwardRouteId();
             String revId = volume.routeMapping().getReverseRouteId();
             boolean hasReverse = revId != null && !revId.isBlank();
+            int minHeadway = volume.product().getMinHeadway();
 
             // unidirectional case: sample forward route with amount
             if (!isBidirectional) {
@@ -79,8 +81,7 @@ public class StatefulScheduleSampler {
                 }
 
                 Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
-                addTransitRoute(newSchedule, newVehicles, forwardMatch, samplingStrategy, volume.amount(), "",
-                        volume.product().getMinHeadway(), forwardOccupancy);
+                plannedRoutes.add(new PlannedRoute(forwardMatch, "", volume.amount(), minHeadway, forwardOccupancy));
             }
 
             // bidirectional case: sample both forward and reverse routes with amount each
@@ -94,28 +95,41 @@ public class StatefulScheduleSampler {
                 // one-way route (special case): sample forward with double amount
                 if (fwdId.equals(revId)) {
                     Match match = findMatchingRoute(volume.product(), fwdId);
-                    addTransitRoute(newSchedule, newVehicles, match, samplingStrategy, volume.amount() * 2, "one-way",
-                            volume.product().getMinHeadway(), forwardOccupancy);
+                    plannedRoutes.add(
+                            new PlannedRoute(match, "one-way", volume.amount() * 2, minHeadway, forwardOccupancy));
 
                 } else {  // bidirectional route (standard): sample both directions
                     Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
-                    addTransitRoute(newSchedule, newVehicles, forwardMatch, samplingStrategy, volume.amount(),
-                            "forward", volume.product().getMinHeadway(), forwardOccupancy);
+                    plannedRoutes.add(
+                            new PlannedRoute(forwardMatch, "forward", volume.amount(), minHeadway, forwardOccupancy));
 
                     Match reverseMatch = findMatchingRoute(volume.product(), revId);
-                    addTransitRoute(newSchedule, newVehicles, reverseMatch, samplingStrategy, volume.amount(),
-                            "reverse", volume.product().getMinHeadway(), reverseOccupancy);
+                    plannedRoutes.add(
+                            new PlannedRoute(reverseMatch, "reverse", volume.amount(), minHeadway, reverseOccupancy));
                 }
             }
+        }
+
+        // sample all routes in one batch, so occupation-aware strategies can place the individual
+        // trains of all products in a globally shuffled order
+        List<DepartureSamplingStrategy.SamplingRequest> requests = plannedRoutes.stream()
+                .map(r -> new DepartureSamplingStrategy.SamplingRequest(r.amount(), r.occupation(),
+                        r.periodOccupancy()))
+                .toList();
+        List<List<Double>> departureTimes =
+                samplingStrategy.sampleDepartureBatch(requests, this.samplingPeriod, this.simulationTime, random);
+
+        for (int i = 0; i < plannedRoutes.size(); i++) {
+            addTransitRoute(newSchedule, newVehicles, plannedRoutes.get(i), departureTimes.get(i));
         }
 
         return new Sample(newSchedule, newVehicles);
     }
 
-    private void addTransitRoute(TransitSchedule schedule, Vehicles vehicles, Match match,
-                                 DepartureSamplingStrategy samplingStrategy, int amount, String directionSuffix,
-                                 int occupation, PeriodOccupancy periodOccupancy) {
+    private void addTransitRoute(TransitSchedule schedule, Vehicles vehicles, PlannedRoute plannedRoute,
+                                 List<Double> departureTimes) {
 
+        Match match = plannedRoute.match();
         TransitScheduleFactory sf = schedule.getFactory();
         VehiclesFactory vf = vehicles.getFactory();
 
@@ -131,17 +145,13 @@ public class StatefulScheduleSampler {
             throw new RuntimeException("Duplicate route id " + match.transitRoute.getId());
         }
 
-        // create route and sample departures
+        // create route with the sampled departures
+        String directionSuffix = plannedRoute.directionSuffix();
         String suffix = (directionSuffix == null || directionSuffix.isBlank()) ? "" : "_" + directionSuffix;
         Id<TransitRoute> scopedRouteId = Id.create(match.transitRoute.getId().toString() + suffix, TransitRoute.class);
         TransitRoute newRoute =
                 sf.createTransitRoute(scopedRouteId, match.transitRoute.getRoute(), match.transitRoute.getStops(),
                         match.transitRoute.getTransportMode());
-
-        // sample departure times
-        List<Double> departureTimes =
-                samplingStrategy.sampleDepartures(amount, this.samplingPeriod, this.simulationTime, random, occupation,
-                        periodOccupancy);
 
         for (int i = 0; i < departureTimes.size(); i++) {
             double time = departureTimes.get(i);
@@ -200,6 +210,10 @@ public class StatefulScheduleSampler {
     }
 
     private record Match(TransitLine transitLine, TransitRoute transitRoute, VehicleType vehicleType) {
+    }
+
+    private record PlannedRoute(Match match, String directionSuffix, int amount, int occupation,
+                                PeriodOccupancy periodOccupancy) {
     }
 
     public record Sample(TransitSchedule schedule, Vehicles vehicles) {
