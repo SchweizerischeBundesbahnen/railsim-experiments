@@ -45,6 +45,12 @@ public final class TrainRunCalculator {
     public static final String UPDATED_SCHEDULE_FILE = RUN_ID + ".output_transitSchedule_updated.xml.gz";
     public static final String UPDATED_VEHICLES_FILE = RUN_ID + ".output_transitVehicles.xml.gz";
 
+    /**
+     * TransitRoute attribute holding the unconstrained travel time in seconds from the scheduled
+     * departure until the train first enters a block entry link (marked with 'railsimEntry').
+     */
+    public static final String ENTRY_APPROACH_TIME_ATTRIBUTE = "entryApproachTime";
+
     private final BuildingBlock buildingBlock;
     private final Path outputPath;
 
@@ -251,6 +257,36 @@ public final class TrainRunCalculator {
         }
     }
 
+    private static Set<Id<Link>> findEntryLinks(Scenario scenario) {
+        return scenario.getNetwork()
+                .getLinks()
+                .values()
+                .stream()
+                .filter(link -> "true".equalsIgnoreCase(
+                        String.valueOf(link.getAttributes().getAttribute("railsimEntry"))))
+                .map(Link::getId)
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * Stores each route's unconstrained approach time to the block entry link as a route attribute.
+     * The calculation run departs every route at time 0, so the recorded entry time is the approach time.
+     */
+    private static void setEntryApproachTimes(Scenario scenario, Map<Id<Departure>, Double> entryLinkEnterTimes) {
+        for (TransitLine transitLine : scenario.getTransitSchedule().getTransitLines().values()) {
+            for (TransitRoute route : transitLine.getRoutes().values()) {
+                Id<Departure> simDepartureId = Id.create(route.getId() + "dep_0", Departure.class);
+                Double approachTime = entryLinkEnterTimes.get(simDepartureId);
+
+                if (approachTime == null) {
+                    log.warn("Route {} never entered a block entry link — no approach time stored.", route.getId());
+                    continue;
+                }
+                route.getAttributes().putAttribute(ENTRY_APPROACH_TIME_ATTRIBUTE, approachTime);
+            }
+        }
+    }
+
     public Scenario run() throws IOException {
         log.info("Starting train run calculation for: {}", buildingBlock.name());
         Config config = createTrainRunCalculationConfig();
@@ -272,7 +308,7 @@ public final class TrainRunCalculator {
                 .resolve("ITERS")
                 .resolve("it.0")
                 .resolve(config.controller().getRunId() + ".0.events.xml.gz");
-        TrainRunEventHandler eventHandler = new TrainRunEventHandler();
+        TrainRunEventHandler eventHandler = new TrainRunEventHandler(findEntryLinks(scenario));
         EventsManager eventsManager = EventsUtils.createEventsManager();
         eventsManager.addHandler(eventHandler);
         new MatsimEventsReader(eventsManager).readFile(eventsFile.toString());
@@ -282,6 +318,7 @@ public final class TrainRunCalculator {
         // Update schedule in-place
         log.info("Updating transit schedule with calculated travel times...");
         setCalculatedTravelTimes(scenario, arrivalTimes);
+        setEntryApproachTimes(scenario, eventHandler.getEntryLinkEnterTimesPerDeparture());
 
         Path recalculatedScheduleFile = outputPath.resolve(UPDATED_SCHEDULE_FILE);
         log.info("Writing updated schedule to {}", recalculatedScheduleFile);

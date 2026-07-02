@@ -6,6 +6,7 @@ import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
 import org.matsim.project.sampling.strategy.PeriodOccupancy;
+import org.matsim.project.trainrun.TrainRunCalculator;
 import org.matsim.project.scenario.plan.OperatingMode;
 import org.matsim.project.scenario.plan.Product;
 import org.matsim.pt.transitSchedule.api.*;
@@ -114,7 +115,7 @@ public class StatefulScheduleSampler {
         // trains of all products in a globally shuffled order
         List<DepartureSamplingStrategy.SamplingRequest> requests = plannedRoutes.stream()
                 .map(r -> new DepartureSamplingStrategy.SamplingRequest(r.amount(), r.occupation(),
-                        r.periodOccupancy()))
+                        r.periodOccupancy(), getEntryApproachTime(r.match().transitRoute())))
                 .toList();
         List<List<Double>> departureTimes =
                 samplingStrategy.sampleDepartureBatch(requests, this.samplingPeriod, this.simulationTime, random);
@@ -169,6 +170,16 @@ public class StatefulScheduleSampler {
         }
 
         newLine.addRoute(newRoute);
+    }
+
+    private double getEntryApproachTime(TransitRoute route) {
+        Object attribute = route.getAttributes().getAttribute(TrainRunCalculator.ENTRY_APPROACH_TIME_ATTRIBUTE);
+        if (attribute instanceof Number approachTime) {
+            return approachTime.doubleValue();
+        }
+        log.warn("Route {} has no '{}' attribute — sampling on departure times instead of block entry times.",
+                route.getId(), TrainRunCalculator.ENTRY_APPROACH_TIME_ATTRIBUTE);
+        return 0.0;
     }
 
     private Match findMatchingRoute(Product product, String routeIdStr) {

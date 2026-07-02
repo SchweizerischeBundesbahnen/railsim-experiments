@@ -43,7 +43,17 @@ public interface DepartureSamplingStrategy {
     /**
      * A request to sample {@code n} departures for one route, each occupying {@code occupation} seconds
      * (typically the product's minimum headway) registered in the shared {@code periodOccupancy}.
+     * <p>
+     * {@code approachTime} is the route's unconstrained travel time from the scheduled departure until
+     * the train enters the block entry link. Occupation-aware strategies sample and block the
+     * <em>entry</em> times, then shift the returned departure times earlier by this amount (cyclically
+     * within the period), so the occupation constraint holds where headways are measured. Strategies
+     * using the default batch implementation ignore it.
      */
-    record SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy) {
+    record SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy, double approachTime) {
+
+        public SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy) {
+            this(n, occupation, periodOccupancy, 0.0);
+        }
     }
 }

@@ -11,13 +11,17 @@ import java.util.stream.IntStream;
 /**
  * A sampling strategy that generates a repeating pattern of departure times using weighted free-slot placement.
  * <p>
- * Each departure occupies the track for a fixed duration (typically the product's minimum headway).
- * Departures are placed one at a time within the initial period: the free slots between already-placed
+ * The sampled instants are <em>block entry times</em>: each train occupies the block entry for a fixed
+ * duration (typically the product's minimum headway) from the moment it first enters the entry link.
+ * Entry times are placed one at a time within the initial period: the free slots between already-placed
  * occupations are computed cyclically (the stretch after the last occupation wraps across the period
  * boundary and joins the stretch before the first one, since the sampled pattern repeats every period),
  * a slot is chosen with probability proportional to its slack (slot length minus the new occupation),
- * and the departure time is sampled uniformly within the feasible range of the chosen slot. When only
- * exact fits remain (zero total slack), one of them is chosen at random.
+ * and the entry time is sampled uniformly within the feasible range of the chosen slot. When only
+ * exact fits remain (zero total slack), one of them is chosen at random. The returned schedule
+ * departure times are the placed entry times shifted earlier by each route's unconstrained approach
+ * time to the entry link (cyclically within the period), so the headway constraint holds where it is
+ * measured — at the block entry — regardless of how fast each product reaches it.
  * <p>
  * When several routes are sampled together via {@link #sampleDepartureBatch}, the individual trains of
  * all requests are placed in a globally shuffled order, so no product is systematically placed into an
@@ -63,6 +67,10 @@ public class WeightedFreeSlotDepartureSampling implements DepartureSamplingStrat
             if (request.occupation() < 0) {
                 throw new IllegalArgumentException("Occupation must not be negative, got: " + request.occupation());
             }
+            if (request.approachTime() < 0) {
+                throw new IllegalArgumentException(
+                        "Approach time must not be negative, got: " + request.approachTime());
+            }
         }
 
         // one entry per train, globally shuffled so no request is systematically placed into an
@@ -84,8 +92,12 @@ public class WeightedFreeSlotDepartureSampling implements DepartureSamplingStrat
         }
         for (int requestIndex : placementOrder) {
             SamplingRequest request = requests.get(requestIndex);
-            double offset = placeOne(period, request.occupation(), request.periodOccupancy(), random);
-            offsetsPerRequest.get(requestIndex).add(offset);
+            double entryOffset = placeOne(period, request.occupation(), request.periodOccupancy(), random);
+
+            // the placed offset is the block entry time; the schedule departure is earlier by the
+            // route's approach time, wrapped cyclically within the period
+            double departureOffset = ((entryOffset - request.approachTime()) % period + period) % period;
+            offsetsPerRequest.get(requestIndex).add(departureOffset);
         }
 
         // sort each request's offsets and repeat the pattern across the simulation duration

@@ -171,6 +171,39 @@ class WeightedFreeSlotDepartureSamplingTest {
             assertEquals(results, reproduced);
         }
 
+        @Test
+        void testApproachTimeShiftsDepartureEarlier() {
+            int period = 3600;
+            List<Double> unshifted = strategy.sampleDepartureBatch(
+                    List.of(new DepartureSamplingStrategy.SamplingRequest(1, 0, new PeriodOccupancy(period))), period,
+                    period, new Random(SEED)).getFirst();
+            List<Double> shifted = strategy.sampleDepartureBatch(
+                    List.of(new DepartureSamplingStrategy.SamplingRequest(1, 0, new PeriodOccupancy(period), 100)),
+                    period, period, new Random(SEED)).getFirst();
+
+            // same seed places the same entry time; the departure moves earlier by the approach time
+            assertEquals((unshifted.getFirst() - 100 + period) % period, shifted.getFirst());
+        }
+
+        @Test
+        void testEntrySpacingRespectedDespiteDifferentApproachTimes() {
+            int period = 3600;
+            int approachA = 700;
+            int approachB = 150;
+            PeriodOccupancy sharedOccupancy = new PeriodOccupancy(period);
+            List<DepartureSamplingStrategy.SamplingRequest> requests = List.of(
+                    new DepartureSamplingStrategy.SamplingRequest(3, 500, sharedOccupancy, approachA),
+                    new DepartureSamplingStrategy.SamplingRequest(3, 300, sharedOccupancy, approachB));
+
+            List<List<Double>> results = strategy.sampleDepartureBatch(requests, period, period, new Random(SEED));
+
+            // the guarantee holds at the block entry, not at the origin: reconstruct entry times
+            // from the returned departures and check the occupations there
+            List<Double> entriesA = results.get(0).stream().map(d -> (d + approachA) % period).toList();
+            List<Double> entriesB = results.get(1).stream().map(d -> (d + approachB) % period).toList();
+            assertOccupationsRespected(entriesA, 500, entriesB, 300, period);
+        }
+
         // each departure must keep its own occupation clear until the next one (cyclically)
         private void assertOccupationsRespected(List<Double> productA, int occupationA, List<Double> productB,
                                                 int occupationB, int period) {
