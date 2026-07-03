@@ -41,6 +41,16 @@ public interface DepartureSamplingStrategy {
     }
 
     /**
+     * Whether an {@link org.matsim.project.sampling.InfeasibleScheduleException} thrown by this strategy
+     * may be spurious — caused by unlucky randomness rather than a fundamentally overfull period — so that
+     * retrying with fresh randomness can succeed. Strategies with an exact, deterministic feasibility
+     * check return {@code false}: a failed sample will fail again, so callers should not retry.
+     */
+    default boolean mayFailSpuriously() {
+        return true;
+    }
+
+    /**
      * A request to sample {@code n} departures for one route, each occupying {@code occupation} seconds
      * (typically the product's minimum headway) registered in the shared {@code periodOccupancy}.
      * <p>

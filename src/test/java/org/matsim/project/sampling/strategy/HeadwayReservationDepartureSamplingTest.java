@@ -290,6 +290,14 @@ class HeadwayReservationDepartureSamplingTest {
         }
 
         @Test
+        void testDeclaresDeterministicFeasibility() {
+            // callers use this flag to skip retries: a failed sample can never succeed on retry
+            assertFalse(strategy.mayFailSpuriously());
+            assertTrue(new WeightedFreeSlotDepartureSampling().mayFailSpuriously(),
+                    "The greedy strategy must keep the retry-friendly default.");
+        }
+
+        @Test
         void testNeverThrowsUnderHighUtilization() {
             int n = 6;
             int period = 3600;

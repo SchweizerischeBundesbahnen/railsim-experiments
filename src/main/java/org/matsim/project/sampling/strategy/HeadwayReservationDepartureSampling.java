@@ -65,6 +65,15 @@ public class HeadwayReservationDepartureSampling implements DepartureSamplingStr
     }
 
     /**
+     * The feasibility check is deterministic and exact: a sample only fails when the total occupation
+     * exceeds the period, which no fresh randomness can change — retrying is pointless.
+     */
+    @Override
+    public boolean mayFailSpuriously() {
+        return false;
+    }
+
+    /**
      * Convenience overload for a single route; see {@link #sampleDepartureBatch}.
      */
     public List<Double> sampleDepartures(int n, int period, int time, Random random, double occupation,

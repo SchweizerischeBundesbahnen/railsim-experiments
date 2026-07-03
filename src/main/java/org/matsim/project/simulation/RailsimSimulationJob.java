@@ -15,6 +15,7 @@ import org.matsim.project.ProjectConfig;
 import org.matsim.project.ProjectPaths;
 import org.matsim.project.sampling.InfeasibleScheduleException;
 import org.matsim.project.sampling.StatefulScheduleSampler;
+import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
 import org.matsim.project.scenario.BuildingBlock;
 import org.matsim.project.scenario.plan.OperatingMode;
 import org.matsim.project.scenario.plan.OperationalPlan;
@@ -153,16 +154,20 @@ public class RailsimSimulationJob implements Runnable {
     }
 
     private StatefulScheduleSampler.Sample sampleFeasible(StatefulScheduleSampler sampler) {
-        for (int attempt = 1; attempt <= MAX_SAMPLE_ATTEMPTS; attempt++) {
+        DepartureSamplingStrategy strategy = projectConfig.getDepartureSamplingStrategy();
+
+        // exact strategies fail only on fundamentally overfull periods, so retrying cannot help
+        int maxAttempts = strategy.mayFailSpuriously() ? MAX_SAMPLE_ATTEMPTS : 1;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                return sampler.sample(projectConfig.getDepartureSamplingStrategy());
+                return sampler.sample(strategy);
             } catch (InfeasibleScheduleException e) {
                 log.warn("Infeasible schedule sample for run {} (attempt {}/{}): {}", runId, attempt,
-                        MAX_SAMPLE_ATTEMPTS, e.getMessage());
+                        maxAttempts, e.getMessage());
             }
         }
         throw new InfeasibleScheduleException(String.format(
                 "No feasible schedule found for run %s after %d attempts — the period is likely too full for the requested train volume.",
-                runId, MAX_SAMPLE_ATTEMPTS));
+                runId, maxAttempts));
     }
 }
