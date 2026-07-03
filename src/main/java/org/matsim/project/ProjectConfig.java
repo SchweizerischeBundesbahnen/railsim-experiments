@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Getter;
 import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
 import org.matsim.project.sampling.strategy.HeadwayDepartureSampling;
+import org.matsim.project.sampling.strategy.HeadwayReservationDepartureSampling;
 import org.matsim.project.sampling.strategy.RandomDepartureSampling;
 import org.matsim.project.sampling.strategy.WeightedFreeSlotDepartureSampling;
 import org.matsim.project.scenario.BuildingBlock;
@@ -108,13 +109,14 @@ public class ProjectConfig {
     }
 
     public enum DepartureSampling {
-        RANDOM, HEADWAY, WEIGHTED_FREE_SLOT;
+        RANDOM, HEADWAY, WEIGHTED_FREE_SLOT, HEADWAY_RESERVATION;
 
         public DepartureSamplingStrategy create() {
             return switch (this) {
                 case RANDOM -> new RandomDepartureSampling();
                 case HEADWAY -> new HeadwayDepartureSampling();
                 case WEIGHTED_FREE_SLOT -> new WeightedFreeSlotDepartureSampling();
+                case HEADWAY_RESERVATION -> new HeadwayReservationDepartureSampling();
             };
         }
     }

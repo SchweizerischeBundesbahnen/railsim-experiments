@@ -287,7 +287,7 @@ Executes a new simulation experiment.
 | `-a`, `--analysis-start`     | Start time of the analysis window in seconds (excludes warm-up).           | `3600`   |          |
 | `-A`, `--analysis-duration`  | Duration of the analysis window in seconds.                                | `3600`   |          |
 | `-w`, `--worker-threads`     | Number of worker threads (default is number of cores).                     | `-1`     |          |
-| `-d`, `--departure-sampling` | Departure sampling strategy. (`RANDOM`, `HEADWAY`, or `WEIGHTED_FREE_SLOT`) | `RANDOM` |          |
+| `-d`, `--departure-sampling` | Departure sampling strategy. (`RANDOM`, `HEADWAY`, `WEIGHTED_FREE_SLOT`, or `HEADWAY_RESERVATION`) | `RANDOM` |          |
 | `--cleanup`                  | Delete run outputs after analysis to save space.                           | `false`  |          |
 | `--overwrite`                | Overwrite the output directory if it exists.                               | `false`  |          |
 
