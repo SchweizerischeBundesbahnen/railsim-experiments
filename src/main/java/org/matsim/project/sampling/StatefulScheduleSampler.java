@@ -25,11 +25,13 @@ public class StatefulScheduleSampler {
     private final int trainsPerPeriod;
     private final int simulationTime;
     private final boolean isBidirectional;
+    private final HeadwayModel headwayModel;
 
     private final Map<Id<TransitRoute>, Id<VehicleType>> routeVehicleType = new HashMap<>();
 
     public StatefulScheduleSampler(long seed, Scenario scenario, OperatingMode operatingMode, int samplingPeriod,
-                                   int trainsPerPeriod, int simulationTime, boolean isBidirectional) {
+                                   int trainsPerPeriod, int simulationTime, boolean isBidirectional,
+                                   HeadwayModel headwayModel) {
         this.random = new Random(seed);
         this.scenario = scenario;
         this.operatingMode = operatingMode;
@@ -37,6 +39,7 @@ public class StatefulScheduleSampler {
         this.trainsPerPeriod = trainsPerPeriod;
         this.simulationTime = simulationTime;
         this.isBidirectional = isBidirectional;
+        this.headwayModel = headwayModel;
 
         // initialize route-to-vehicle-type mapping from template
         cacheRouteVehicleTypes();
@@ -82,7 +85,8 @@ public class StatefulScheduleSampler {
                 }
 
                 Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
-                plannedRoutes.add(new PlannedRoute(forwardMatch, "", volume.amount(), minHeadway, forwardOccupancy));
+                plannedRoutes.add(new PlannedRoute(forwardMatch, "", volume.amount(), minHeadway, forwardOccupancy,
+                        volume.product()));
             }
 
             // bidirectional case: sample both forward and reverse routes with amount each
@@ -96,17 +100,17 @@ public class StatefulScheduleSampler {
                 // one-way route (special case): sample forward with double amount
                 if (fwdId.equals(revId)) {
                     Match match = findMatchingRoute(volume.product(), fwdId);
-                    plannedRoutes.add(
-                            new PlannedRoute(match, "one-way", volume.amount() * 2, minHeadway, forwardOccupancy));
+                    plannedRoutes.add(new PlannedRoute(match, "one-way", volume.amount() * 2, minHeadway,
+                            forwardOccupancy, volume.product()));
 
                 } else {  // bidirectional route (standard): sample both directions
                     Match forwardMatch = findMatchingRoute(volume.product(), fwdId);
-                    plannedRoutes.add(
-                            new PlannedRoute(forwardMatch, "forward", volume.amount(), minHeadway, forwardOccupancy));
+                    plannedRoutes.add(new PlannedRoute(forwardMatch, "forward", volume.amount(), minHeadway,
+                            forwardOccupancy, volume.product()));
 
                     Match reverseMatch = findMatchingRoute(volume.product(), revId);
-                    plannedRoutes.add(
-                            new PlannedRoute(reverseMatch, "reverse", volume.amount(), minHeadway, reverseOccupancy));
+                    plannedRoutes.add(new PlannedRoute(reverseMatch, "reverse", volume.amount(), minHeadway,
+                            reverseOccupancy, volume.product()));
                 }
             }
         }
@@ -115,7 +119,7 @@ public class StatefulScheduleSampler {
         // trains of all products in a globally shuffled order
         List<DepartureSamplingStrategy.SamplingRequest> requests = plannedRoutes.stream()
                 .map(r -> new DepartureSamplingStrategy.SamplingRequest(r.amount(), r.occupation(),
-                        r.periodOccupancy(), getEntryApproachTime(r.match().transitRoute())))
+                        r.periodOccupancy(), getEntryApproachTime(r.match().transitRoute()), r.product()))
                 .toList();
         List<List<Double>> departureTimes =
                 samplingStrategy.sampleDepartureBatch(requests, this.samplingPeriod, this.simulationTime, random);
@@ -124,7 +128,48 @@ public class StatefulScheduleSampler {
             addTransitRoute(newSchedule, newVehicles, plannedRoutes.get(i), departureTimes.get(i));
         }
 
-        return new Sample(newSchedule, newVehicles);
+        List<ScheduleAnnotation> annotations =
+                annotate(plannedRoutes, requests, departureTimes, forwardOccupancy);
+
+        return new Sample(newSchedule, newVehicles, annotations);
+    }
+
+    /**
+     * Describes each direction's sampled entry pattern analytically (bucket sequence, slack, margins,
+     * surrogate delay), independent of the strategy that produced it. Entry offsets are reconstructed
+     * from the first-period departures plus each route's approach time.
+     */
+    private List<ScheduleAnnotation> annotate(List<PlannedRoute> plannedRoutes,
+                                              List<DepartureSamplingStrategy.SamplingRequest> requests,
+                                              List<List<Double>> departureTimes, PeriodOccupancy forwardOccupancy) {
+        if (this.simulationTime < this.samplingPeriod) {
+            log.warn("Simulation time {} s is shorter than the sampling period {} s — skipping schedule annotation.",
+                    this.simulationTime, this.samplingPeriod);
+            return List.of();
+        }
+
+        Map<PeriodOccupancy, List<ScheduleAnnotation.EntryOffset>> entriesPerTracker = new IdentityHashMap<>();
+        List<PeriodOccupancy> trackerOrder = new ArrayList<>();
+        for (int i = 0; i < plannedRoutes.size(); i++) {
+            PlannedRoute route = plannedRoutes.get(i);
+            double approachTime = requests.get(i).approachTime();
+            List<ScheduleAnnotation.EntryOffset> entries =
+                    entriesPerTracker.computeIfAbsent(route.periodOccupancy(), tracker -> {
+                        trackerOrder.add(tracker);
+                        return new ArrayList<>();
+                    });
+            departureTimes.get(i)
+                    .stream()
+                    .filter(departure -> departure < this.samplingPeriod)
+                    .forEach(departure -> entries.add(new ScheduleAnnotation.EntryOffset(route.product(),
+                            (departure + approachTime) % this.samplingPeriod)));
+        }
+
+        int horizonPeriods = (this.simulationTime + this.samplingPeriod - 1) / this.samplingPeriod;
+        return trackerOrder.stream()
+                .map(tracker -> ScheduleAnnotation.annotate(tracker == forwardOccupancy ? "forward" : "reverse",
+                        entriesPerTracker.get(tracker), this.samplingPeriod, horizonPeriods, this.headwayModel))
+                .toList();
     }
 
     private void addTransitRoute(TransitSchedule schedule, Vehicles vehicles, PlannedRoute plannedRoute,
@@ -224,9 +269,9 @@ public class StatefulScheduleSampler {
     }
 
     private record PlannedRoute(Match match, String directionSuffix, int amount, int occupation,
-                                PeriodOccupancy periodOccupancy) {
+                                PeriodOccupancy periodOccupancy, Product product) {
     }
 
-    public record Sample(TransitSchedule schedule, Vehicles vehicles) {
+    public record Sample(TransitSchedule schedule, Vehicles vehicles, List<ScheduleAnnotation> annotations) {
     }
 }

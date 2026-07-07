@@ -15,7 +15,8 @@ import java.util.concurrent.Callable;
 
 @Log4j2
 @CommandLine.Command(name = "railsim-scenario", mixinStandardHelpOptions = true, subcommands = {
-        RunRailsimScenario.RunCommand.class, RunRailsimScenario.ReconstructCommand.class})
+        RunRailsimScenario.RunCommand.class, RunRailsimScenario.ReconstructCommand.class,
+        RunRailsimScenario.ProbeHeadwaysCommand.class})
 public class RunRailsimScenario {
 
     static void main(String[] args) {
@@ -90,6 +91,43 @@ public class RunRailsimScenario {
 
             new ProjectRunner(config).run();
 
+            return 0;
+        }
+    }
+
+    @CommandLine.Command(name = "probe-headways",
+            description = "Measures pairwise minimal entry headways per building block via two-train probe simulations.")
+    static class ProbeHeadwaysCommand implements Callable<Integer> {
+
+        @CommandLine.Option(names = {"-o", "--output"}, description = "Output directory", required = true)
+        private String outputDirectory;
+
+        @CommandLine.Option(names = {"-b",
+                "--building-blocks"}, description = "Comma-separated building blocks (e.g., UC1_BB1,UC1_BB2), or '*' for all.", defaultValue = "*")
+        private String buildingBlocksInput;
+
+        @CommandLine.Option(names = {
+                "--tolerance"}, description = "Max follower delay in seconds still counted as unimpeded.", defaultValue = "1.0")
+        private double toleranceSeconds;
+
+        @CommandLine.Option(names = {
+                "--keep-probe-runs"}, description = "Keep individual probe run outputs instead of deleting them.", defaultValue = "false")
+        private boolean keepProbeRuns;
+
+        @Override
+        public Integer call() throws IOException {
+            List<BuildingBlock> blocks = "*".equals(buildingBlocksInput) ?
+                    List.of(BuildingBlock.values()) :
+                    Arrays.stream(buildingBlocksInput.split(","))
+                            .map(String::trim)
+                            .map(BuildingBlock::valueOf)
+                            .toList();
+
+            for (BuildingBlock block : blocks) {
+                new org.matsim.project.analysis.headway.HeadwayProbeWorkflow(block,
+                        Path.of(outputDirectory).resolve(block.name().toLowerCase()), toleranceSeconds,
+                        keepProbeRuns).run();
+            }
             return 0;
         }
     }

@@ -122,6 +122,87 @@ class OperationalPlanReaderTest {
     }
 
     @Test
+    @DisplayName("Should parse headway matrix and layer mode overrides over scalars")
+    void testHeadwayMatrixAndOverrides() throws IOException {
+        String json = """
+                {
+                  "volumes": { "period": 1800, "bidirectional": false },
+                  "products": {
+                    "FV": { "minHeadway": 120 },
+                    "RV": { "minHeadway": 90 }
+                  },
+                  "flows": { "LR": { "routes": { "FV": { "forward": "FV_LR" }, "RV": { "forward": "RV_LR" } } } },
+                  "patterns": { "P": { "shares": { "FV": { "LR": 1.0 }, "RV": { "LR": 1.0 } } } },
+                  "mixes": { "MIX": { "shares": { "FV": 0.5, "RV": 0.5 } } },
+                  "modes": [ { "mix": "MIX", "patterns": ["P"] } ],
+                  "headwayMatrix": { "RV": { "FV": 150 } },
+                  "headwayMatrixOverrides": { "mix_p": { "FV": { "RV": 200 } } }
+                }
+                """;
+
+        OperationalPlan plan = reader.read(stringToStream(json));
+        OperatingMode mode = plan.getOperatingModes().getFirst();
+        Product fv = plan.getProducts().get("FV");
+        Product rv = plan.getProducts().get("RV");
+
+        var modeModel = plan.getHeadwayModel(mode);
+        assertEquals(200, modeModel.headway(fv, rv), 1e-9, "Mode override wins.");
+        assertEquals(150, modeModel.headway(rv, fv), 1e-9, "Plan-wide matrix fills unoverridden pairs.");
+        assertEquals(120, modeModel.headway(fv, fv), 1e-9, "Missing pairs fall back to the leader scalar.");
+        assertEquals(90, modeModel.headway(rv, rv), 1e-9);
+
+        var planModel = plan.getHeadwayModel(null);
+        assertEquals(120, planModel.headway(fv, rv), 1e-9, "Without a mode only matrix + scalars apply.");
+        assertEquals(150, planModel.headway(rv, fv), 1e-9);
+    }
+
+    @Test
+    @DisplayName("Should fail if headway matrix references an unknown product")
+    void testHeadwayMatrixUnknownProduct() {
+        String json = """
+                {
+                  "volumes": { "period": 1800, "bidirectional": false },
+                  "products": { "FV": { "minHeadway": 120 } },
+                  "headwayMatrix": { "FV": { "GHOST": 100 } }
+                }
+                """;
+        Exception e = assertThrows(IllegalArgumentException.class, () -> reader.read(stringToStream(json)));
+        assertTrue(e.getMessage().contains("GHOST"));
+    }
+
+    @Test
+    @DisplayName("Should fail on non-positive headway matrix entries")
+    void testHeadwayMatrixNonPositiveValue() {
+        String json = """
+                {
+                  "volumes": { "period": 1800, "bidirectional": false },
+                  "products": { "FV": { "minHeadway": 120 } },
+                  "headwayMatrix": { "FV": { "FV": 0 } }
+                }
+                """;
+        Exception e = assertThrows(IllegalArgumentException.class, () -> reader.read(stringToStream(json)));
+        assertTrue(e.getMessage().contains("positive"));
+    }
+
+    @Test
+    @DisplayName("Should fail if a headway override references an unknown operating mode")
+    void testHeadwayOverrideUnknownMode() {
+        String json = """
+                {
+                  "volumes": { "period": 1800, "bidirectional": false },
+                  "products": { "FV": { "minHeadway": 120 } },
+                  "flows": { "LR": { "routes": { "FV": { "forward": "FV_LR" } } } },
+                  "patterns": { "P": { "shares": { "FV": { "LR": 1.0 } } } },
+                  "mixes": { "MIX": { "shares": { "FV": 1.0 } } },
+                  "modes": [ { "mix": "MIX", "patterns": ["P"] } ],
+                  "headwayMatrixOverrides": { "nonexistent_mode": { "FV": { "FV": 100 } } }
+                }
+                """;
+        Exception e = assertThrows(IllegalArgumentException.class, () -> reader.read(stringToStream(json)));
+        assertTrue(e.getMessage().contains("unknown operating mode"));
+    }
+
+    @Test
     @DisplayName("Should fail if pattern references unknown flow")
     void testUnknownFlowReference() {
         String json = """

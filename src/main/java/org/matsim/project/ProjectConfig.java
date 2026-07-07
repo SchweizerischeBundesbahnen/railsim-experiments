@@ -5,10 +5,12 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonPOJOBuilder;
 import lombok.Builder;
 import lombok.Getter;
+import org.matsim.project.sampling.HeadwayModel;
 import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
 import org.matsim.project.sampling.strategy.HeadwayDepartureSampling;
 import org.matsim.project.sampling.strategy.HeadwayReservationDepartureSampling;
 import org.matsim.project.sampling.strategy.RandomDepartureSampling;
+import org.matsim.project.sampling.strategy.SequenceStratifiedDepartureSampling;
 import org.matsim.project.sampling.strategy.WeightedFreeSlotDepartureSampling;
 import org.matsim.project.scenario.BuildingBlock;
 
@@ -57,10 +59,17 @@ public class ProjectConfig {
     @Builder.Default
     private final Set<String> reconstructRuns = Set.of();
 
+    /**
+     * Per-train delay threshold in seconds for the summary's pass criterion: a run passes when no
+     * train exceeds this delay at its destination within the analysis window.
+     */
+    @Builder.Default
+    private final int maxTrainDelayThreshold = 120;
+
     private ProjectConfig(String outputDirectory, boolean overwriteOutput, long seed, int samplesPerSubvariant,
                           int simulationTime, int analysisStartTime, int analysisDuration, int workerThreads,
                           DepartureSampling departureSampling, List<BuildingBlock> buildingBlocks, boolean cleanupRuns,
-                          Set<String> reconstructRuns) {
+                          Set<String> reconstructRuns, int maxTrainDelayThreshold) {
 
         if (outputDirectory == null || outputDirectory.isBlank()) {
             throw new IllegalArgumentException("Output directory must be specified.");
@@ -78,13 +87,18 @@ public class ProjectConfig {
         this.overwriteOutput = overwriteOutput;
         this.cleanupRuns = cleanupRuns;
         this.reconstructRuns = reconstructRuns != null ? reconstructRuns : Set.of();
+        this.maxTrainDelayThreshold = maxTrainDelayThreshold;
 
         validateNoDuplicateBuildingBlocks();
     }
 
+    /**
+     * Creates the configured sampling strategy. The headway model (from the operational plan, per
+     * operating mode) is only used by strategies with pairwise headways; the others ignore it.
+     */
     @JsonIgnore
-    public DepartureSamplingStrategy getDepartureSamplingStrategy() {
-        return departureSampling.create();
+    public DepartureSamplingStrategy getDepartureSamplingStrategy(HeadwayModel headwayModel) {
+        return departureSampling.create(headwayModel);
     }
 
     @JsonIgnore
@@ -109,14 +123,15 @@ public class ProjectConfig {
     }
 
     public enum DepartureSampling {
-        RANDOM, HEADWAY, WEIGHTED_FREE_SLOT, HEADWAY_RESERVATION;
+        RANDOM, HEADWAY, WEIGHTED_FREE_SLOT, HEADWAY_RESERVATION, SEQUENCE_STRATIFIED;
 
-        public DepartureSamplingStrategy create() {
+        public DepartureSamplingStrategy create(HeadwayModel headwayModel) {
             return switch (this) {
                 case RANDOM -> new RandomDepartureSampling();
                 case HEADWAY -> new HeadwayDepartureSampling();
                 case WEIGHTED_FREE_SLOT -> new WeightedFreeSlotDepartureSampling();
                 case HEADWAY_RESERVATION -> new HeadwayReservationDepartureSampling();
+                case SEQUENCE_STRATIFIED -> new SequenceStratifiedDepartureSampling(headwayModel);
             };
         }
     }

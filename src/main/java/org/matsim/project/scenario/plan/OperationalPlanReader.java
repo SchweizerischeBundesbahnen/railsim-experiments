@@ -36,6 +36,10 @@ public class OperationalPlanReader {
         Map<String, FlowPattern> patterns = convertFlowPatterns(dto.patterns(), products, flows);
         Map<String, ProductMix> mixes = convertProductMixes(dto.mixes(), products);
         List<OperatingMode> modes = convertOperatingModes(dto.modes(), mixes, patterns);
+        Map<String, Map<String, Integer>> headwayMatrix =
+                convertHeadwayMatrix(dto.headwayMatrix(), products, "headwayMatrix");
+        Map<String, Map<String, Map<String, Integer>>> headwayOverrides =
+                convertHeadwayOverrides(dto.headwayMatrixOverrides(), products, modes);
 
         return OperationalPlan.builder()
                 .trainVolumes(volumes)
@@ -44,7 +48,54 @@ public class OperationalPlanReader {
                 .flowPatterns(Map.copyOf(patterns))
                 .productMixes(Map.copyOf(mixes))
                 .operatingModes(List.copyOf(modes))
+                .headwayMatrix(headwayMatrix)
+                .headwayMatrixOverrides(headwayOverrides)
                 .build();
+    }
+
+    private Map<String, Map<String, Integer>> convertHeadwayMatrix(Map<String, Map<String, Integer>> matrix,
+                                                                   Map<String, Product> products, String context) {
+        if (matrix == null) {
+            return Map.of();
+        }
+
+        matrix.forEach((leaderId, row) -> {
+            resolve(products, leaderId, context);
+            if (row == null) {
+                throw new IllegalArgumentException(context + " row for product '" + leaderId + "' is null.");
+            }
+            row.forEach((followerId, headway) -> {
+                resolve(products, followerId, context + " row '" + leaderId + "'");
+                if (headway == null || headway <= 0) {
+                    throw new IllegalArgumentException(
+                            String.format("%s entry [%s][%s] must be a positive number of seconds, got: %s", context,
+                                    leaderId, followerId, headway));
+                }
+            });
+        });
+
+        return matrix.entrySet()
+                .stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, e -> Map.copyOf(e.getValue())));
+    }
+
+    private Map<String, Map<String, Map<String, Integer>>> convertHeadwayOverrides(
+            Map<String, Map<String, Map<String, Integer>>> overrides, Map<String, Product> products,
+            List<OperatingMode> modes) {
+        if (overrides == null) {
+            return Map.of();
+        }
+
+        Set<String> modeIds = modes.stream().map(OperatingMode::getId).collect(Collectors.toSet());
+        return overrides.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, entry -> {
+            if (!modeIds.contains(entry.getKey())) {
+                throw new IllegalArgumentException(String.format(
+                        "headwayMatrixOverrides references unknown operating mode '%s' (known: %s)", entry.getKey(),
+                        modeIds));
+            }
+            return convertHeadwayMatrix(entry.getValue(), products,
+                    "headwayMatrixOverrides['" + entry.getKey() + "']");
+        }));
     }
 
     private Map<String, Product> convertProducts(Map<String, ProductDto> productDtos) {
@@ -222,7 +273,9 @@ public class OperationalPlanReader {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record OperationalPlanDto(TrainVolumesDto volumes, Map<String, ProductDto> products,
                                       Map<String, FlowDto> flows, Map<String, PatternDto> patterns,
-                                      Map<String, MixDto> mixes, List<ModeDto> modes) {
+                                      Map<String, MixDto> mixes, List<ModeDto> modes,
+                                      Map<String, Map<String, Integer>> headwayMatrix,
+                                      Map<String, Map<String, Map<String, Integer>>> headwayMatrixOverrides) {
     }
 
     private record TrainVolumesDto(int period, int min, int max, int step, boolean bidirectional) {

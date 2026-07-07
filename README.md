@@ -93,15 +93,37 @@ graph LR
 1. **Train Run Calculation**: Minimum, unconstrained travel times are calculated for each route in the base schedule of
    the Building Block using the MATSim `railsim` engine.
 2. **Schedule Sampling**: Departure times are generated based on the train volumes from the Operational Plan. This step
-   creates *n* schedule samples following a sampling strategy (RANDOM, HEADWAY or WEIGHTED_FREE_SLOT).
+   creates *n* schedule samples following a sampling strategy (RANDOM, HEADWAY, WEIGHTED_FREE_SLOT,
+   HEADWAY_RESERVATION or SEQUENCE_STRATIFIED).
    WEIGHTED_FREE_SLOT samples block entry times (converted to departure times via each route's unconstrained
    approach time) into the free slots left between already-placed trains, blocking each product's minimum headway
    as occupied time at the block entry; infeasible draws (period too full) are rejected and resampled.
+   HEADWAY_RESERVATION draws the whole configuration in one shot, exactly uniformly over the feasible region of a
+   shuffled cyclic train order (no rejection; a failure is deterministic proof that the period is overfull).
+   SEQUENCE_STRATIFIED goes one step further: it enumerates the *feasible cyclic entry orderings* ("buckets") under a
+   pairwise leader/follower headway model, draws one bucket uniformly, and then samples exactly uniformly within that
+   bucket — so dense setups keep covering all distinct timetable patterns instead of collapsing onto one.
+   Every sample additionally gets an analytic annotation (`sample_info.json`: entry sequence, slack, minimal margin,
+   robustness radius, max-plus surrogate delay) that the summary joins with the simulated outcome.
 3. **Railsim Simulation**: Each schedule sample is run through the MATSim `railsim` engine on the constrained network of
    the Building Block where rerouting is enabled.
 4. **Analysis**: Delays (departure and arrival), headways (time between trains), and building block utilization are
    calculated for every run.
 5. **Result Aggregation**: Key metrics are aggregated into a summary report for each run to facilitate comparison.
+
+### Analytic Flexibility Profile
+
+Before any simulation, each Building Block gets a `flexibility_profile.csv`: for every operating mode, train volume and
+direction it reports the sequence-space statistics (total vs. feasible entry orderings, transition classes) and the
+slack geometry of the best ordering — the slack `S = T - Σ h(leader, follower)`, the robustness radius
+`ε* = S / (2n)` (every train can shift ±ε* independently and stay conflict-free), and the closed-form probability
+`P(min margin ≥ δ) = (1 - nδ/S)^(n-1)` that a uniformly drawn feasible timetable keeps at least `δ` seconds of buffer
+everywhere. **Capacity at robustness level R** is the largest volume with `ε*(volume) ≥ R` — this replaces pass-rate
+calibration, which stopped discriminating once samplers only produced conflict-free schedules.
+
+Pairwise headways come from the operational plan: an optional `headwayMatrix` (`{"leader": {"follower": seconds}}`)
+plus per-mode `headwayMatrixOverrides`; missing pairs fall back to the leader product's scalar `minHeadway`. The
+`probe-headways` command measures the matrix empirically with two-train bisection probes.
 
 ## Operational Plan Structure
 
@@ -287,7 +309,7 @@ Executes a new simulation experiment.
 | `-a`, `--analysis-start`     | Start time of the analysis window in seconds (excludes warm-up).           | `3600`   |          |
 | `-A`, `--analysis-duration`  | Duration of the analysis window in seconds.                                | `3600`   |          |
 | `-w`, `--worker-threads`     | Number of worker threads (default is number of cores).                     | `-1`     |          |
-| `-d`, `--departure-sampling` | Departure sampling strategy. (`RANDOM`, `HEADWAY`, `WEIGHTED_FREE_SLOT`, or `HEADWAY_RESERVATION`) | `RANDOM` |          |
+| `-d`, `--departure-sampling` | Departure sampling strategy. (`RANDOM`, `HEADWAY`, `WEIGHTED_FREE_SLOT`, `HEADWAY_RESERVATION`, or `SEQUENCE_STRATIFIED`) | `RANDOM` |          |
 | `--cleanup`                  | Delete run outputs after analysis to save space.                           | `false`  |          |
 | `--overwrite`                | Overwrite the output directory if it exists.                               | `false`  |          |
 
@@ -300,6 +322,21 @@ Reconstructs specific runs based on an existing configuration.
 | `-p`, `--path`           | Existing project root path containing the config file. |         |   Yes    |
 | `-r`, `--runs`           | Comma-separated specific Run IDs to re-run.            |         |   Yes    |
 | `-w`, `--worker-threads` | Number of worker threads.                              | `-1`    |          |
+
+### Probe-Headways Command
+
+Measures the pairwise minimal entry headways `h(leader, follower)` of a Building Block empirically: two trains enter
+the block spaced `s` seconds apart and a bisection on `s` finds the smallest spacing at which the follower runs
+without delay (~log2(period) two-train simulations per ordered route pair). Results land in `measured_headways.csv`
+and a conservative product-level matrix is logged, ready to paste into the operational plan's `headwayMatrix` or
+per-mode `headwayMatrixOverrides`.
+
+| Flag                      | Description                                                                | Default | Required |
+|---------------------------|----------------------------------------------------------------------------|---------|:--------:|
+| `-o`, `--output`          | Output directory for probe results.                                        |         |   Yes    |
+| `-b`, `--building-blocks` | Comma-separated list of Building Blocks (e.g., `UC1_BB1,UC1_BB2`), or `*`. | `*`     |          |
+| `--tolerance`             | Max follower delay in seconds still counted as unimpeded.                  | `1.0`   |          |
+| `--keep-probe-runs`       | Keep individual probe run outputs instead of deleting them.                | `false` |          |
 
 ### Example Execution
 

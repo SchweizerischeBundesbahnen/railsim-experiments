@@ -1,5 +1,7 @@
 package org.matsim.project.analysis;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Builder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
@@ -8,6 +10,8 @@ import org.matsim.project.analysis.headway.HeadwayInfo;
 import org.matsim.project.analysis.headway.MinimumHeadwayAnalysis;
 import org.matsim.project.analysis.utilization.UtilizationAnalysis;
 import org.matsim.project.analysis.utilization.UtilizationInfo;
+import org.matsim.project.sampling.ScheduleAnnotation;
+import org.matsim.project.simulation.RailsimSimulationJob;
 import org.matsim.project.simulation.RailsimSimulationResult;
 
 import java.io.BufferedWriter;
@@ -75,23 +79,63 @@ public class RunSummaryWriter {
                 result.getPostProcessingResult(UtilizationAnalysis.UtilizationReport.class).orElse(null);
 
         if (delayReport == null || headwayReport == null || utilizationReport == null) {
-            return new AnalyzedRun(result, null);
+            return new AnalyzedRun(result, null, Map.of());
         }
+
+        List<Double> windowDestinationDelays =
+                destinationDelays(delayReport, analysisStartTime, analysisEndTime);
+        int delayThreshold = result.getJob().getProjectConfig().getMaxTrainDelayThreshold();
 
         RunMetrics metrics = RunMetrics.builder()
                 .trainsDeparted(delayReport.getTrainsDeparted())
                 .trainsArrived(delayReport.getTrainsArrived())
                 .trainsStuck(delayReport.getTrainsStuck())
                 .windowUtilization(calculateAggregateUtilization(utilizationReport))
-                .windowDelay(sumDestinationDelays(delayReport, analysisStartTime, analysisEndTime))
-                .totalDelay(sumDestinationDelays(delayReport, 0, Integer.MAX_VALUE))
+                .windowDelay(windowDestinationDelays.stream().mapToDouble(Double::doubleValue).sum())
+                .windowMaxTrainDelay(
+                        windowDestinationDelays.stream().mapToDouble(Double::doubleValue).max().orElse(0.0))
+                .windowTrainsOverThreshold(
+                        (int) windowDestinationDelays.stream().filter(d -> d > delayThreshold).count())
+                .maxTrainDelayThreshold(delayThreshold)
+                .totalDelay(destinationDelays(delayReport, 0, Integer.MAX_VALUE).stream()
+                        .mapToDouble(Double::doubleValue)
+                        .sum())
                 .windowTailViolations(sumTailToHeadViolations(headwayReport, analysisStartTime, analysisEndTime))
                 .windowHeadViolations(sumHeadToHeadViolations(headwayReport, analysisStartTime, analysisEndTime))
                 .totalTailViolations(sumTailToHeadViolations(headwayReport, 0, Integer.MAX_VALUE))
                 .totalHeadViolations(sumHeadToHeadViolations(headwayReport, 0, Integer.MAX_VALUE))
                 .build();
 
-        return new AnalyzedRun(result, metrics);
+        return new AnalyzedRun(result, metrics, readAnnotations(result));
+    }
+
+    /**
+     * The analytic sample annotation (bucket sequence, slack, margins, surrogate delay): preferably
+     * the in-memory copy from sampling time (survives {@code cleanupRuns}), otherwise the persisted
+     * JSON (reconstruction mode). Runs predating the annotation yield blanks.
+     */
+    private Map<String, ScheduleAnnotation> readAnnotations(RailsimSimulationResult result) {
+        List<ScheduleAnnotation> inMemory = result.getJob().getSampleAnnotations();
+        if (inMemory != null && !inMemory.isEmpty()) {
+            return inMemory.stream()
+                    .collect(Collectors.toMap(ScheduleAnnotation::direction, Function.identity(), (a, b) -> a));
+        }
+
+        Path annotationFile =
+                result.getJob().getSampleSchedulePath().resolve(RailsimSimulationJob.SAMPLE_INFO_FILE);
+        if (!Files.exists(annotationFile)) {
+            return Map.of();
+        }
+        try {
+            List<ScheduleAnnotation> annotations = new ObjectMapper().readValue(annotationFile.toFile(),
+                    new TypeReference<List<ScheduleAnnotation>>() {
+                    });
+            return annotations.stream()
+                    .collect(Collectors.toMap(ScheduleAnnotation::direction, Function.identity(), (a, b) -> a));
+        } catch (IOException e) {
+            log.warn("Could not read sample annotation {}: {}", annotationFile, e.getMessage());
+            return Map.of();
+        }
     }
 
     private Comparator<AnalyzedRun> comparator() {
@@ -110,7 +154,11 @@ public class RunSummaryWriter {
                 .thenComparingDouble(ar -> ar.metrics.windowDelay);
     }
 
-    private double sumDestinationDelays(TrainDelayAnalysis.DelayReport report, int from, int to) {
+    /**
+     * Per-train delay at the destination stop, for journeys whose planned departure lies in the
+     * given window. One value per train, so callers can aggregate as sum, max or threshold counts.
+     */
+    private List<Double> destinationDelays(TrainDelayAnalysis.DelayReport report, int from, int to) {
         Map<Object, List<TrainDelayAnalysis.DetailedStopInfo>> trainRuns = report.getDetailedData()
                 .stream()
                 .collect(Collectors.groupingBy(TrainDelayAnalysis.DetailedStopInfo::vehicleId));
@@ -121,11 +169,11 @@ public class RunSummaryWriter {
                         .min(Comparator.comparingInt(TrainDelayAnalysis.DetailedStopInfo::stopSequence))
                         .map(firstStop -> firstStop.plannedDeparture() >= from && firstStop.plannedDeparture() <= to)
                         .orElse(false))
-                .mapToDouble(journey -> journey.stream()
+                .map(journey -> journey.stream()
                         .max(Comparator.comparingInt(TrainDelayAnalysis.DetailedStopInfo::stopSequence))
                         .map(TrainDelayAnalysis.DetailedStopInfo::arrivalDelay)
                         .orElse(0.0))
-                .sum();
+                .toList();
     }
 
     private double sumTailToHeadViolations(MinimumHeadwayAnalysis.HeadwayReport report, int from, int to) {
@@ -188,6 +236,16 @@ public class RunSummaryWriter {
         ANALYSIS_WINDOW_HEADWAY_VIOLATION_HEAD_TO_HEAD("analysis_window_headway_violation_head_to_head",
                 ar -> String.format("%.2f", ar.metrics().windowHeadViolations())),
 
+        // --- per-train delay pass criterion (max, not mean: one very late train must not hide) ---
+        ANALYSIS_WINDOW_MAX_TRAIN_DELAY("analysis_window_max_train_delay",
+                ar -> String.format("%.2f", ar.metrics().windowMaxTrainDelay())),
+        ANALYSIS_WINDOW_TRAINS_OVER_THRESHOLD("analysis_window_trains_over_threshold",
+                ar -> String.valueOf(ar.metrics().windowTrainsOverThreshold())),
+        MAX_TRAIN_DELAY_THRESHOLD("max_train_delay_threshold_s",
+                ar -> String.valueOf(ar.metrics().maxTrainDelayThreshold())),
+        PASSES_MAX_DELAY_CRITERION("passes_max_delay_criterion",
+                ar -> String.valueOf(ar.metrics().windowTrainsOverThreshold() == 0)),
+
         // --- total (simulation end) metrics ---
         TOTAL_DELAY_AT_DESTINATION("total_delay_at_destination",
                 ar -> String.format("%.2f", ar.metrics().totalDelay())),
@@ -198,16 +256,41 @@ public class RunSummaryWriter {
 
         TRAINS_DEPARTED("trains_departed", ar -> String.valueOf(ar.metrics().trainsDeparted())),
         TRAINS_ARRIVED("trains_arrived", ar -> String.valueOf(ar.metrics().trainsArrived())),
-        TRAINS_STUCK("trains_stuck", ar -> String.valueOf(ar.metrics().trainsStuck()));
+        TRAINS_STUCK("trains_stuck", ar -> String.valueOf(ar.metrics().trainsStuck())),
+
+        // --- analytic sample annotation (bucket + slack geometry), joined from sampling time ---
+        ENTRY_SEQUENCE_FORWARD("entry_sequence_forward", annotation("forward", ScheduleAnnotation::sequence)),
+        SLACK_FORWARD("slack_s_forward", annotation("forward", a -> String.format("%.2f", a.slackSeconds()))),
+        MIN_MARGIN_FORWARD("min_margin_s_forward",
+                annotation("forward", a -> String.format("%.2f", a.minMarginSeconds()))),
+        EPSILON_FORWARD("epsilon_s_forward", annotation("forward", a -> String.format("%.2f", a.epsilonSeconds()))),
+        SURROGATE_MAX_DELAY_FORWARD("surrogate_max_delay_forward",
+                annotation("forward", a -> String.format("%.2f", a.predictedMaxDelay()))),
+        ENTRY_SEQUENCE_REVERSE("entry_sequence_reverse", annotation("reverse", ScheduleAnnotation::sequence)),
+        SLACK_REVERSE("slack_s_reverse", annotation("reverse", a -> String.format("%.2f", a.slackSeconds()))),
+        MIN_MARGIN_REVERSE("min_margin_s_reverse",
+                annotation("reverse", a -> String.format("%.2f", a.minMarginSeconds()))),
+        EPSILON_REVERSE("epsilon_s_reverse", annotation("reverse", a -> String.format("%.2f", a.epsilonSeconds()))),
+        SURROGATE_MAX_DELAY_REVERSE("surrogate_max_delay_reverse",
+                annotation("reverse", a -> String.format("%.2f", a.predictedMaxDelay())));
 
         private final String header;
         private final Function<AnalyzedRun, String> valueExtractor;
+
+        private static Function<AnalyzedRun, String> annotation(String direction,
+                                                                Function<ScheduleAnnotation, String> extractor) {
+            return ar -> {
+                ScheduleAnnotation annotation = ar.annotations().get(direction);
+                return annotation == null ? "" : extractor.apply(annotation);
+            };
+        }
     }
 
     /**
-     * Holds the raw result and the computed metrics.
+     * Holds the raw result, the computed metrics, and the sampling-time analytic annotation.
      */
-    private record AnalyzedRun(RailsimSimulationResult result, RunMetrics metrics) {
+    private record AnalyzedRun(RailsimSimulationResult result, RunMetrics metrics,
+                               Map<String, ScheduleAnnotation> annotations) {
     }
 
     /**
@@ -215,7 +298,8 @@ public class RunSummaryWriter {
      */
     @Builder
     private record RunMetrics(int trainsDeparted, int trainsArrived, int trainsStuck, double windowUtilization,
-                              double windowDelay, double totalDelay, double windowTailViolations,
+                              double windowDelay, double windowMaxTrainDelay, int windowTrainsOverThreshold,
+                              int maxTrainDelayThreshold, double totalDelay, double windowTailViolations,
                               double windowHeadViolations, double totalTailViolations, double totalHeadViolations) {
     }
 }

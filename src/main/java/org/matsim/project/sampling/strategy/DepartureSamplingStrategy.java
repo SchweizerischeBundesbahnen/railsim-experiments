@@ -1,5 +1,7 @@
 package org.matsim.project.sampling.strategy;
 
+import org.matsim.project.scenario.plan.Product;
+
 import java.util.List;
 import java.util.Random;
 
@@ -59,11 +61,20 @@ public interface DepartureSamplingStrategy {
      * <em>entry</em> times, then shift the returned departure times earlier by this amount (cyclically
      * within the period), so the occupation constraint holds where headways are measured. Strategies
      * using the default batch implementation ignore it.
+     * <p>
+     * {@code product} identifies the route's train product for strategies that use pairwise
+     * (leader/follower-dependent) headways instead of the scalar {@code occupation}; strategies that
+     * only need the scalar ignore it, and it may be {@code null} for those.
      */
-    record SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy, double approachTime) {
+    record SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy, double approachTime,
+                           Product product) {
 
         public SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy) {
-            this(n, occupation, periodOccupancy, 0.0);
+            this(n, occupation, periodOccupancy, 0.0, null);
+        }
+
+        public SamplingRequest(int n, double occupation, PeriodOccupancy periodOccupancy, double approachTime) {
+            this(n, occupation, periodOccupancy, approachTime, null);
         }
     }
 }

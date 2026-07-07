@@ -2,6 +2,8 @@ package org.matsim.project.simulation;
 
 import ch.sbb.matsim.contrib.railsim.RailsimModule;
 import ch.sbb.matsim.contrib.railsim.qsimengine.RailsimQSimModule;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
@@ -14,6 +16,7 @@ import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.project.ProjectConfig;
 import org.matsim.project.ProjectPaths;
 import org.matsim.project.sampling.InfeasibleScheduleException;
+import org.matsim.project.sampling.ScheduleAnnotation;
 import org.matsim.project.sampling.StatefulScheduleSampler;
 import org.matsim.project.sampling.strategy.DepartureSamplingStrategy;
 import org.matsim.project.scenario.BuildingBlock;
@@ -32,6 +35,8 @@ import java.nio.file.Path;
 @Getter
 @RequiredArgsConstructor
 public class RailsimSimulationJob implements Runnable {
+
+    public static final String SAMPLE_INFO_FILE = "sample_info.json";
 
     private static final int MAX_SAMPLE_ATTEMPTS = 100;
 
@@ -52,6 +57,12 @@ public class RailsimSimulationJob implements Runnable {
     private Path sampleSchedulePath;
     private Path runOutputFolderPath;
     private Path analysisOutputFolderPath;
+
+    /**
+     * Analytic annotation of the sampled schedule, kept in memory so the summary can join it even
+     * when {@code cleanupRuns} deletes the sampling folder (the JSON persists it for reconstruction).
+     */
+    private java.util.List<ScheduleAnnotation> sampleAnnotations = java.util.List.of();
 
     public RailsimSimulationJob(ProjectConfig projectConfig, ProjectPaths projectPaths, OperationalPlan operationalPlan,
                                 BuildingBlock buildingBlock, Scenario templateScenario, OperatingMode operatingMode,
@@ -132,7 +143,8 @@ public class RailsimSimulationJob implements Runnable {
         // sample schedule, retrying infeasible draws with fresh randomness from the same seeded stream
         StatefulScheduleSampler sampler = new StatefulScheduleSampler(seed, templateScenario, operatingMode,
                 operationalPlan.getTrainVolumes().getPeriod(), trainVolume, projectConfig.getSimulationTime(),
-                operationalPlan.getTrainVolumes().isBidirectional());
+                operationalPlan.getTrainVolumes().isBidirectional(),
+                operationalPlan.getHeadwayModel(operatingMode));
         StatefulScheduleSampler.Sample sample = sampleFeasible(sampler);
 
         // write sampled schedule
@@ -140,6 +152,12 @@ public class RailsimSimulationJob implements Runnable {
         Path vehicleFile = sampleSchedulePath.resolve("vehicles.xml.gz");
         new TransitScheduleWriter(sample.schedule()).writeFile(scheduleFile.toString());
         new MatsimVehicleWriter(sample.vehicles()).writeFile(vehicleFile.toString());
+
+        // persist the analytic annotation of this sample (bucket sequence, slack, margins, surrogate
+        // delay) so the summary can join it with the simulated outcome — also across reconstructions
+        this.sampleAnnotations = sample.annotations();
+        new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT)
+                .writeValue(sampleSchedulePath.resolve(SAMPLE_INFO_FILE).toFile(), sample.annotations());
 
         // create config
         Config jobConfig = ConfigUtils.loadConfig(ResourceLoader.getPath(buildingBlock.getConfigFilePath()).toString());
@@ -154,7 +172,8 @@ public class RailsimSimulationJob implements Runnable {
     }
 
     private StatefulScheduleSampler.Sample sampleFeasible(StatefulScheduleSampler sampler) {
-        DepartureSamplingStrategy strategy = projectConfig.getDepartureSamplingStrategy();
+        DepartureSamplingStrategy strategy =
+                projectConfig.getDepartureSamplingStrategy(operationalPlan.getHeadwayModel(operatingMode));
 
         // exact strategies fail only on fundamentally overfull periods, so retrying cannot help
         int maxAttempts = strategy.mayFailSpuriously() ? MAX_SAMPLE_ATTEMPTS : 1;

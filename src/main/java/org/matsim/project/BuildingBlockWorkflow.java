@@ -7,6 +7,7 @@ import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.project.analysis.delay.TrainDelayAnalysisFactory;
+import org.matsim.project.analysis.flexibility.FlexibilityProfileWriter;
 import org.matsim.project.analysis.headway.MinimumHeadwayAnalysisFactory;
 import org.matsim.project.analysis.utilization.UtilizationAnalysisFactory;
 import org.matsim.project.scenario.BuildingBlock;
@@ -64,6 +65,9 @@ public class BuildingBlockWorkflow {
         // load operational plan and sample schedules and generate simulation job generators
         Path operationalPlanPath = ResourceLoader.getPath(buildingBlock.getUseCase().getOperationalPlanPath());
         OperationalPlan operationalPlan = new OperationalPlanReader().read(operationalPlanPath);
+
+        // the analytic flexibility profile needs no simulation results — write it upfront
+        new FlexibilityProfileWriter(buildingBlock, operationalPlan).write(paths.getBuildingBlockDirectory());
 
         return new RailsimSimulationJobGenerator(config, paths, operationalPlan, buildingBlock, templateScenario);
     }
