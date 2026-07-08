@@ -1,0 +1,29 @@
+[project]
+name = "railsim-analysis"
+version = "0.1.0"
+description = "Analysis pipeline for RailSim simulation outputs (GZB capacity study)"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas==3.0.1",
+    "numpy==2.4.2",
+    "plotly==6.5.2",
+    "itables==2.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ipykernel>=7.2",
+    "pre-commit>=4.0",
+    "nbstripout>=0.8",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["analysis*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

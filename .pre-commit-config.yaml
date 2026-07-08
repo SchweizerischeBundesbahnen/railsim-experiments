@@ -1,0 +1,7 @@
+# Strips notebook outputs before every commit so the repo stays small.
+# One-time setup:  pip install pre-commit && pre-commit install
+repos:
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.8.1
+    hooks:
+      - id: nbstripout
