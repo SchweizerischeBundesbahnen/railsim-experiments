@@ -29,7 +29,12 @@ hs_err_pid*
 /results*/
 /output*/
 
-# Python cache
+# Python
 __pycache__/
 *.py[cod]
-*.vscode
+.venv/
+.pytest_cache/
+
+# Editors / OS
+.vscode/
+.DS_Store
