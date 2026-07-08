@@ -14,12 +14,12 @@ from pathlib import Path
 
 # Base folder that contains the run output directories.
 # Switch to the filer path when working from the network drive.
-# FILER = Path(r"/Users/nicolasdulex/devsbb/GZB_analysis")
-FILER = Path(r"/Volumes/SAM.A13783/04_projects/42_gzb_railsim")
+FILER = Path(r"/Users/nicolasdulex/VSCodeProject/railsim-experiments-github/railsim-experiments")
+#FILER = Path(r"/Volumes/SAM.A13783/04_projects/42_gzb_railsim")
 
 # ID of the run to analyse (name of the output sub-folder).
-# RUN_ID = "output_20260223_it5_n100" # when local
-RUN_ID = "output_20260224_it5_n1000" # when on filer
+RUN_ID = "results" # when local
+#RUN_ID = "output_20260409_it6_uc3_period3600_n1000" # when on filer
 
 # Derived paths (no need to edit).
 OUTPUT_ROOT = FILER / RUN_ID
@@ -27,8 +27,9 @@ SUMMARY_RUNS_CSV = OUTPUT_ROOT / "output_run_summary.csv"
 
 # ── Time window ────────────────────────────────────────────────────────────────
 
-# Simulation period in seconds used to normalise volumes (veh / period → veh/h).
-PERIOD_S = 1800  # 30 minutes
+# The simulation period (seconds) is NOT configured here: it is read per use
+# case from the operational plan JSONs (volumes.period), so runs with mixed
+# or non-default periods are normalised correctly.
 
 # ── Delay quantiles ────────────────────────────────────────────────────────────
 
@@ -47,6 +48,8 @@ CAPACITY_BY_BUILDING_BLOCK: dict[str, float] = {
     "uc1_bb3": 3,
     "uc2_bb1": 1,
     "uc2_bb2": 1,
+    "uc3_bb1": 1,
+    "uc3_bb2": 1,
 }
 
 # Optional headway overrides (use_case → product → route → headway_s).

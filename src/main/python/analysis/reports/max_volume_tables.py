@@ -4,8 +4,10 @@ analysis/reports/max_volume_tables.py
 Export an interactive HTML report showing the maximum accepted volume
 per (operating_mode, building_block), one table per use case.
 
-"Max accepted volume" = the highest volume where the chosen KPI still
-meets its threshold, assuming monotonic degradation as volume increases.
+"Max accepted volume" = the highest volume of the *contiguous* accepted run
+starting at the lowest tested volume. A pass that reappears above a failure
+(non-monotonic noise) does not count — degradation is assumed monotonic, so
+the first failure caps the result.
 """
 
 from __future__ import annotations
@@ -14,6 +16,57 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pandas as pd
+
+from analysis.reports.common import render_page, resolve_threshold, write_report
+
+UTILISATION_KPIS = {"utilisation_theoretical", "utilization_median"}
+
+# Cell styles: interior max (grey), accepted at highest tested volume (amber —
+# the true max may be higher, test more), nothing accepted (red).
+_STYLE_INTERIOR = ("#f1f5f9", "#475569")
+_STYLE_CENSORED = ("#fef3c7", "#92400e")
+_STYLE_NONE = ("#fee2e2", "#991b1b")
+
+
+def max_accepted_volume(group: pd.DataFrame, kpi: str, threshold: float) -> float | None:
+    """Highest volume of the contiguous accepted run from the lowest tested volume.
+
+    Walks volumes in ascending order and stops at the first failure (NaN counts
+    as failure). Returns None when the lowest tested volume already fails.
+    """
+    ordered = group.sort_values("volume")
+    max_vol = None
+    for _, row in ordered.iterrows():
+        value = row[kpi]
+        if pd.isna(value) or value > threshold:
+            break
+        max_vol = row["volume"]
+    return max_vol
+
+
+_FILTER_SCRIPT = """
+<script>
+function applyFilters() {
+  const uc = document.getElementById("filter-uc").value;
+  const blocks = document.querySelectorAll(".report-card");
+  let visible = 0;
+  blocks.forEach(b => {
+    const match = uc === "all" || b.querySelector(".tag-uc").textContent.trim() === uc;
+    b.style.display = match ? "" : "none";
+    if (match) visible++;
+  });
+  const container = document.getElementById("tables");
+  const existing = container.querySelector(".no-results");
+  if (visible === 0) {
+    if (!existing) {
+      const div = document.createElement("div");
+      div.className = "no-results";
+      div.textContent = "No results match the selected filters.";
+      container.appendChild(div);
+    }
+  } else if (existing) existing.remove();
+}
+</script>"""
 
 
 def export_max_volume_tables_html(
@@ -47,32 +100,12 @@ def export_max_volume_tables_html(
         Destination path for the HTML file.
     """
 
-    UTILISATION_KPIS = {"utilisation_theorical", "utilization_median"}
-
     def _get_threshold(om: str) -> float:
         if kpi in UTILISATION_KPIS:
-            if thresholds_by_operating_mode and om in thresholds_by_operating_mode:
-                return thresholds_by_operating_mode[om]
-            return default_utilisation_threshold
+            return resolve_threshold(
+                om, thresholds_by_operating_mode, default_utilisation_threshold
+            )
         return threshold
-
-    def max_accepted_volume(group: pd.DataFrame, thr: float) -> int | None:
-        """Return the highest contiguous volume where kpi ≤ thr, or None."""
-        accepted = group[group[kpi] <= thr].sort_values("volume")
-        if accepted.empty:
-            return None
-        all_volumes = sorted(group["volume"].unique())
-        accepted_volumes = sorted(accepted["volume"].unique())
-        max_vol = accepted_volumes[-1]
-        for v in reversed(all_volumes):
-            if v > max_vol:
-                continue
-            if v not in accepted_volumes:
-                max_vol = None
-                break
-            max_vol = v
-            break
-        return max_vol
 
     use_cases = sorted(df["use_case"].unique())
     sections = []
@@ -96,14 +129,12 @@ def export_max_volume_tables_html(
                                padding:12px 16px;border:1px solid #e5e7eb;
                                font-size:13px;font-style:italic;">—</td>"""
                 else:
-                    max_vol = max_accepted_volume(subset, thr)
+                    max_vol = max_accepted_volume(subset, kpi, thr)
                     if max_vol is None:
-                        bg, text, value = "#fee2e2", "#991b1b", "None"
+                        (bg, text), value = _STYLE_NONE, "None"
                     else:
-                        all_vols = sorted(subset["volume"].unique())
-                        is_max = max_vol == max(all_vols)
-                        bg = "#fee2e2" if is_max else "#f1f5f9"
-                        text = "#991b1b" if is_max else "#475569"
+                        is_censored = max_vol == subset["volume"].max()
+                        (bg, text) = _STYLE_CENSORED if is_censored else _STYLE_INTERIOR
                         value = str(int(max_vol))
 
                     cells_html += f"""
@@ -136,16 +167,14 @@ def export_max_volume_tables_html(
 
         sections.append(
             f"""
-    <div class="table-block">
-      <div class="table-header">
+    <div class="report-card export-target">
+      <div class="card-header">
         <div class="tag"><span class="tag-label">Use Case</span>
           <span class="tag-value tag-uc">{uc}</span></div>
         <div class="tag"><span class="tag-label">Metric</span>
           <span class="tag-value tag-scope">Max volume where {kpi} ≤ {threshold}</span></div>
-        <button onclick="exportTable(this)"
-          style="margin-left:auto;font-size:11px;font-weight:600;padding:5px 12px;
-                 border-radius:6px;border:1px solid #475569;background:transparent;
-                 color:white;cursor:pointer;">
+        <button class="export-btn" onclick="exportTable(this, 'max_volume_table.png')"
+          style="margin-left:auto;background:transparent;color:white;border-color:#475569;">
           ⬇ Export PNG
         </button>
       </div>
@@ -164,19 +193,18 @@ def export_max_volume_tables_html(
           <tbody>{rows_html}</tbody>
         </table>
       </div>
-      <div style="display:flex;gap:16px;padding:14px 16px;background:#f8fafc;
-                  border-top:1px solid #e5e7eb;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:7px;font-size:12px;color:#475569;">
-          <div style="width:14px;height:14px;border-radius:3px;background:#fee2e2;
-                      border:1.5px solid #ef4444;"></div>Max tested volume accepted — test higher
+      <div class="legend">
+        <div class="legend-item">
+          <div class="legend-dot" style="background:{_STYLE_INTERIOR[0]};border:1.5px solid #94a3b8;"></div>
+          Max accepted volume (a higher tested volume fails)
         </div>
-        <div style="display:flex;align-items:center;gap:7px;font-size:12px;color:#475569;">
-          <div style="width:14px;height:14px;border-radius:3px;background:#f1f5f9;
-                      border:1.5px solid #94a3b8;"></div>Accepted but not at max tested volume
+        <div class="legend-item">
+          <div class="legend-dot" style="background:{_STYLE_CENSORED[0]};border:1.5px solid #d97706;"></div>
+          Accepted up to the highest tested volume — true max may be higher
         </div>
-        <div style="display:flex;align-items:center;gap:7px;font-size:12px;color:#475569;">
-          <div style="width:14px;height:14px;border-radius:3px;background:#fee2e2;
-                      border:1.5px solid #ef4444;"></div>No volume accepted
+        <div class="legend-item">
+          <div class="legend-dot" style="background:{_STYLE_NONE[0]};border:1.5px solid #ef4444;"></div>
+          No volume accepted (lowest tested volume already fails)
         </div>
       </div>
     </div>"""
@@ -184,49 +212,7 @@ def export_max_volume_tables_html(
 
     all_sections = "\n".join(sections)
 
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>RailSim — {run_id} — Max Accepted Volume</title>
-<style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{ font-family: 'Segoe UI', sans-serif; background: #f1f5f9;
-          color: #0f172a; padding: 32px 24px; }}
-  h1 {{ font-size: 22px; font-weight: 700; margin-bottom: 6px; }}
-  .subtitle {{ color: #64748b; font-size: 14px; margin-bottom: 24px; }}
-
-  .filters {{ display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 28px; }}
-  .filter-group {{ display: flex; flex-direction: column; gap: 4px; }}
-  .filter-group label {{ font-size: 11px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.07em; color: #64748b; }}
-  .filter-group select {{ padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px;
-    font-size: 13px; background: white; color: #0f172a; cursor: pointer; min-width: 160px; }}
-  .filter-group select:focus {{ outline: none; border-color: #6366f1;
-    box-shadow: 0 0 0 3px #6366f133; }}
-
-  .tables-container {{ display: flex; flex-direction: column; gap: 48px; }}
-  .table-block {{ background: white; border-radius: 12px; overflow: hidden;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 4px 16px rgba(0,0,0,0.06);
-    border: 1px solid #e5e7eb; }}
-  .table-header {{ background: #1e293b; padding: 14px 20px; display: flex; gap: 12px;
-    align-items: center; flex-wrap: wrap; }}
-  .tag {{ display: flex; align-items: center; gap: 6px; }}
-  .tag-label {{ color: #94a3b8; font-size: 11px; font-weight: 600;
-    letter-spacing: 0.06em; text-transform: uppercase; }}
-  .tag-value {{ border-radius: 6px; padding: 2px 10px; font-size: 13px; font-weight: 700; }}
-  .tag-uc    {{ background: #6366f122; color: #818cf8; border: 1px solid #6366f144; }}
-  .tag-scope {{ background: #10b98122; color: #34d399; border: 1px solid #10b98144; }}
-
-  .no-results {{ text-align: center; padding: 48px; color: #94a3b8; font-size: 15px; }}
-</style>
-</head>
-<body>
-
-<h1>RailSim — {run_id} — Max Accepted Volume</h1>
-<p class="subtitle">Maximum volume where <strong>{kpi} ≤ {threshold}</strong>, per operating mode and building block</p>
-
+    body = f"""
 <div class="filters">
   <div class="filter-group">
     <label>Use Case</label>
@@ -237,45 +223,15 @@ def export_max_volume_tables_html(
   </div>
 </div>
 
-<div class="tables-container" id="tables">
+<div class="report-sections" id="tables">
 {all_sections}
-</div>
+</div>"""
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-<script>
-function applyFilters() {{
-  const uc = document.getElementById("filter-uc").value;
-  const blocks = document.querySelectorAll(".table-block");
-  let visible = 0;
-  blocks.forEach(b => {{
-    const match = uc === "all" || b.querySelector(".tag-uc").textContent.trim() === uc;
-    b.style.display = match ? "" : "none";
-    if (match) visible++;
-  }});
-  const container = document.getElementById("tables");
-  const existing = container.querySelector(".no-results");
-  if (visible === 0) {{
-    if (!existing) {{
-      const div = document.createElement("div");
-      div.className = "no-results";
-      div.textContent = "No results match the selected filters.";
-      container.appendChild(div);
-    }}
-  }} else if (existing) existing.remove();
-}}
-
-function exportTable(btn) {{
-  const container = btn.closest(".table-block");
-  html2canvas(container, {{ backgroundColor: "#ffffff", scale: 2 }}).then(canvas => {{
-    const link = document.createElement("a");
-    link.download = "max_volume_table.png";
-    link.href = canvas.toDataURL("image/png");
-    link.click();
-  }});
-}}
-</script>
-</body>
-</html>"""
-
-    Path(output_path).write_text(html, encoding="utf-8")
-    print(f"  → max_volume_tables_{kpi}.html saved to {output_path}")
+    html = render_page(
+        f"RailSim — {run_id} — Max Accepted Volume",
+        f"Maximum contiguous volume where <strong>{kpi} ≤ {threshold}</strong>, "
+        "per operating mode and building block",
+        body,
+        extra_scripts=_FILTER_SCRIPT,
+    )
+    write_report(html, output_path, f"max_volume_tables_{kpi}.html")
