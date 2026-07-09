@@ -123,8 +123,10 @@ Open [notebooks/run_python_analysis_summary_runs.ipynb](notebooks/run_python_ana
 to run the same pipeline interactively and explore scatter plots comparing
 theoretical vs actual utilisation.
 
-The notebook imports from the `analysis/` package, so it always stays in sync
-with the CLI.
+The notebook is **exploration-only**: it computes and plots but never writes
+the HTML reports — exporting is the CLI's job (`python run_analysis.py`).
+It imports from the `analysis/` package, so it always stays in sync with the
+CLI.
 
 ```python
 # Override the run from inside the notebook without editing config.py:
