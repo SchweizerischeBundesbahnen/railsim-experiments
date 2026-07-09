@@ -68,17 +68,28 @@ def _parse_flow_from_route_id(
 ) -> str | None:
     """Extract the flow name from a transit route id.
 
-    Route ids look like ``<product>_<flow>_<suffix>``. Flow names may themselves
-    contain underscores (e.g. ``A_C``), so the route id is matched against the
-    flow names declared in the plan patterns (longest match wins) instead of
-    naively splitting on the first underscore.
+    Route ids look like ``<product>_<flow>`` or ``<product>_<flow>_<suffix>``.
+    The route id is matched against the flow names declared in the plan
+    patterns (longest match wins). Two spellings of each plan flow are
+    accepted, because plans and schedules differ on real data:
+
+    - as-is (plan ``A_B`` ↔ route ``FV_A_B_r1``)
+    - compact, underscores stripped (plan ``A_B`` ↔ route ``FV_AB``)
+
+    Direction matters: a reverse-direction route (``FV_BA``) does not match
+    the plan flow ``A_B``.
 
     Returns None when no known flow matches (caller decides how to react).
     """
     prefix = f"{line_id}_"
     rest = route_id[len(prefix):] if route_id.startswith(prefix) else route_id
 
-    matches = [f for f in known_flows if rest == f or rest.startswith(f + "_")]
+    matches = []
+    for flow in known_flows:
+        for candidate in {flow, flow.replace("_", "")}:
+            if rest == candidate or rest.startswith(candidate + "_"):
+                matches.append(flow)
+                break
     if matches:
         return max(matches, key=len)
     return None
@@ -277,8 +288,9 @@ def _validate_stop_times_cover_required_flows(
             f"Transit schedule {ts_path} has no route matching these plan "
             f"(product, flow) pairs: {missing}. "
             f"Flows found in the schedule: {available}. "
-            "Check the flow naming convention between the operational plan and "
-            "the transit route ids."
+            "Plan flows are matched as-is and in compact form (A_B ↔ AB), "
+            "same direction only. Check the flow naming convention between "
+            "the operational plan and the transit route ids."
         )
 
 

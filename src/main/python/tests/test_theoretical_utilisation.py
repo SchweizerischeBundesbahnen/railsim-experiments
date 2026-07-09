@@ -43,6 +43,67 @@ def test_dwell_times_counted_for_underscored_flows(tmp_path):
     assert row["period_s"] == 1800
 
 
+def test_compact_route_ids_match_underscored_plan_flows(tmp_path):
+    """Real uc_2 data: plan flow 'A_B' vs route ids 'FV_AB_…' — must match."""
+    root = tmp_path / "results"
+    root.mkdir()
+    build_use_case(root, schedule_flow="AB")  # plan flows stay A_B
+
+    df = _compute(root)
+    row = df[df["volume"] == 2].iloc[0]
+    # Same expectation as the canonical test: dwell found via compact matching.
+    assert row["stop_time_min"] == pytest.approx(3.0)
+
+
+def test_reverse_direction_routes_are_ignored(tmp_path):
+    """Schedules carry both directions (AB and BA); plan flow A_B only takes AB."""
+    import gzip
+
+    root = tmp_path / "results"
+    root.mkdir()
+    build_use_case(root)
+    ts = (
+        root / "uc_0" / "uc0_bb1" / "01_train_run_calculation"
+        / "train_run_calculation.output_transitschedule.xml.gz"
+    )
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<transitSchedule>
+  <transitLine id="FV">
+    <transitRoute id="FV_AB">
+      <routeProfile>
+        <stop refId="a" departureOffset="00:00:00"/>
+        <stop refId="m" arrivalOffset="00:05:00" departureOffset="00:06:00"/>
+        <stop refId="b" arrivalOffset="00:10:00"/>
+      </routeProfile>
+    </transitRoute>
+    <transitRoute id="FV_BA">
+      <routeProfile>
+        <stop refId="b" departureOffset="00:00:00"/>
+        <stop refId="m" arrivalOffset="00:05:00" departureOffset="00:15:00"/>
+        <stop refId="a" arrivalOffset="00:20:00"/>
+      </routeProfile>
+    </transitRoute>
+  </transitLine>
+  <transitLine id="RV">
+    <transitRoute id="RV_AB">
+      <routeProfile>
+        <stop refId="a" departureOffset="00:00:00"/>
+        <stop refId="m" arrivalOffset="00:04:00" minimumStopDuration="00:00:30"/>
+        <stop refId="b" arrivalOffset="00:09:00"/>
+      </routeProfile>
+    </transitRoute>
+  </transitLine>
+</transitSchedule>
+"""
+    with gzip.open(ts, "wt") as f:
+        f.write(xml)
+
+    df = _compute(root)
+    row = df[df["volume"] == 2].iloc[0]
+    # FV dwell = 60 s from FV_AB only; the 10 min dwell of FV_BA must not leak in.
+    assert row["stop_time_min"] == pytest.approx(3.0)
+
+
 def test_unmatched_schedule_flows_raise(tmp_path):
     """Schedule route ids that match no plan flow must fail loudly, not yield 0."""
     root = tmp_path / "results"
