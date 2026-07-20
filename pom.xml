@@ -15,7 +15,7 @@
     <description>Railsim Experiments</description>
 
     <properties>
-        <matsim.version>${project.parent.version}</matsim.version>
+        <matsim.version>2026.0-2026w12</matsim.version>
         <lombok.version>1.18.46</lombok.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
